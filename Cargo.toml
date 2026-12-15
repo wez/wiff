@@ -31,13 +31,13 @@ bitflags = "2"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 futures = "0.3"
 globset = "0.4"
 ignore = "0.4"
-nix = { version = "0.31", features = ["fs", "poll", "signal"] }
+nix = { version = "0.32", features = ["fs", "poll", "signal"] }
 nucleo-matcher = "0.3"
-octocrab = "0.54"
+octocrab = "0.55"
 percent-encoding = "2"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
