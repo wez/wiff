@@ -295,15 +295,24 @@ an explicit subcommand, so behavior is unambiguous. Subcommands (v0):
   may edit any comment; an agent may edit only its own.
 - `wiff comment list` / `wiff comment resolve` / `wiff comment verdict` /
   `wiff comment rm`. Resolve, verdict, edit, and rm take the same author flags
-  as `add`, so who resolved, judged, edited, or withdrew a comment is recorded
-  alongside the change. `verdict` sets or clears an approve/request-changes
-  verdict on the caller's own comment. `edit` and `rm` let a human act on any
-  comment while an agent is confined to its own. Each names its comment by
-  either its ULID or its review-scoped number (see Comment numbers), and
-  `add --reply-to` accepts either form too.
+  as `add`, recording who made the change. `verdict` sets or
+  clears an approve/request-changes verdict. Setting a verdict requires the
+  comment's author. A human may act on any comment with `edit` or `rm`. An agent
+  is confined to its own comments. Each names its comment by either its ULID or
+  its review-scoped number (see Comment numbers). `add --reply-to` accepts
+  either form too. `resolve` and `rm` take one or more comments and are all or
+  nothing: every named comment is checked under one lock before anything is
+  written. If any is unknown, or (for `rm`) is one that the agent is not allowed
+  to withdraw, nothing changes and the error names every such comment. A comment
+  named twice is acted on once. Each prints one line per comment, naming its
+  number and ULID. `list` takes the same selection flags as `render` (see
+  Selecting comments).
 - `wiff render`: emit the review state for consumption. `--format markdown`
-  (default) or `--format json`. The format argument is designed to admit more
-  formats later, so it is a value-taking option rather than a boolean flag.
+  (default) or `--format json`. The format is an option that takes a value,
+  rather than a boolean flag, to leave room for more formats later. The
+  selection flags (see Selecting comments) choose which comments to show.
+  `--no-snippets` leaves out the snippet of code that each line comment is
+  anchored to.
 
 `--session` defaults to the active session throughout. All mutating commands go
 through the append + lock path.
@@ -323,18 +332,24 @@ through the append + lock path.
 
 - `wiff render --format {markdown,json}` produces the review state for an
   agent prompt (markdown) or programmatic use (json). Markdown groups comments
-  by file, leading each comment with its number (so it can be resolved or
-  withdrawn straight from the render) and showing author and kind, the target
-  location,
-  resolved/outdated state (naming who resolved it), any verdict the comment
-  holds, the body, and a fenced code block of the surrounding context. When
-  the review has a description, markdown prints it under a `## Description`
-  heading ahead of the comments, and each actor's current verdict under a
-  `## Verdicts` heading. JSON is the folded current state (not the raw event
-  log) under a versioned schema
-  (`{ schema_version, session, files, description, comments, verdicts }`, where
-  `description` and `verdicts` are present only when set); the raw log remains
-  available by reading the JSONL directly.
+  by file. Each comment shows its number first, then its author and kind, the
+  target location, resolved/outdated state (naming who resolved it), any
+  verdict the comment holds, the body, and a fenced code block of the
+  surrounding context. When the review has a description, markdown prints it
+  under a `## Description` heading ahead of the comments, and each actor's
+  current verdict under a `## Verdicts` heading. The markdown header also
+  prints `seq`, the sequence number of the log's last record. JSON is the
+  folded current state (not the raw event log) under a versioned schema,
+  currently version 7
+  (`{ schema_version, session, last_seq, files, description, comments,
+  verdicts }`, where `description` and `verdicts` are present only when set);
+  the raw log remains available by reading the JSONL directly. `last_seq` is
+  the same number the markdown header prints as `seq`. Each comment's record
+  includes `updated_seq`, the seq of the last record that touched it, and
+  `changed_seq`, the seq of the last record that changed what it says or its
+  state (create, edit, resolve or reopen, withdrawal, verdict). A re-anchor or
+  a forge link advances `updated_seq` only. A comment's `anchor` key is absent
+  when it has no anchor or when `--no-snippets` is given.
 - `wiff comment add` lets an agent contribute comments, setting its author name
   and `--author-kind agent`.
 - `wiff skill-path` writes the bundled agent skill into the data directory and
@@ -344,6 +359,37 @@ through the append + lock path.
   is checked into the repository at `skills/wiff-review/` as a directory that
   already works as a skill for anyone with `wiff` on their PATH; installation
   rewrites each `wiff` invocation to the running binary's absolute path.
+
+### Selecting comments
+
+`wiff render` and `wiff comment list` share a set of flags that choose which
+comments to show, so an agent can read a slice of a review without filtering the
+output itself. With no flags, every comment shows as before. The render header,
+description, and verdicts always show in full. Only comments are selected.
+
+- `--status open|resolved|all` (default `all`) selects by a comment's resolved
+  state.
+- `--author NAME` selects comments by author name, whatever the author's kind.
+- `--participant NAME` selects every comment in each thread where NAME wrote the
+  root or any reply, a withdrawn comment included.
+- `--file PATH` selects comments on exactly that path. A reply counts as being
+  on its root's file.
+- `--id ID` (repeatable) selects the named comments, by number or ULID. Naming
+  a comment that the review does not have is an error.
+- `--since-seq N` selects comments whose `changed_seq` is greater than `N`:
+  those created or changed after seq `N`. A re-anchor does not advance
+  `changed_seq`. A comment that existed at `N` and was withdrawn after it is
+  selected and renders as withdrawn. A comment created and withdrawn after `N`
+  is not selected.
+
+The flags select comments, not threads. A comment must pass every flag given.
+When a reply is selected but its root is not, the root is still shown, exactly
+as it would render on its own, with its own state flags and no extra marker.
+Replies that are not selected are left out. Without `--since-seq`, a withdrawn
+comment is never selected on its own account.
+
+An agent re-reading a review passes the `seq` from its previous render back as
+`--since-seq` to see only what changed in between.
 
 ## TUI
 
@@ -710,9 +756,6 @@ A cargo workspace under `crates/`:
   whole-tree, and feeding editor changes back into the review are deferred.
 - Additional `wiff render` output formats.
 - Leader-key and multi-key chords (schema already accommodates them).
-- First-class comment replies and threads. Today an agent replies by adding a
-  separate comment on the same line; a reply construct would render indented
-  inside the thread without taking a gutter rail column of its own.
 - Manual re-anchoring of an already committed comment's line range. In v0 a
   draft's range can be edited by re-selecting; a committed comment's range is
   fixed once written.

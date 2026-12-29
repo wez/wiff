@@ -75,10 +75,22 @@ works the same as on a diff review.
 Start here when asked to read a review or to address the comments it holds.
 
 ```bash
+wiff render --status open --no-snippets
+wiff render --since-seq 42
 wiff render
 wiff render --format json
 wiff comment list
 ```
+
+Start a round of work with `wiff render --status open --no-snippets`: it shows
+only the comments still open, without the code snippets, which keeps the output
+short. The markdown header prints a `seq` line, such as `- seq: 42`. Note it.
+When you come back to the review, pass it as `--since-seq 42` to see only the
+comments created or changed since that read. A comment that existed at that
+read and has since been withdrawn shows, marked as withdrawn. A comment created
+and withdrawn since that read does not show. A reanchor onto a new
+diff version does not count as a change. Each render prints a new `seq` to use
+next time.
 
 - `wiff render` prints the review as markdown: comments grouped by file, each
   led by its number (like `#3`) and showing its author and kind, target
@@ -94,14 +106,24 @@ wiff comment list
   as a commit message), `wiff render` prints it under a `## Description` heading
   and the JSON includes it in a top-level `description` field. See below to set
   one.
+- Other flags narrow what shows. A comment must match every flag given.
+  - `--author NAME`: comments that author wrote.
+  - `--participant NAME`: whole threads that author wrote in.
+  - `--file PATH`: comments on exactly that file.
+  - `--id N`: the named comment. Repeat it to name several.
+- A thread's root comment always shows above a matching reply, even if the root
+  does not match the flags. The root's flags, such as `resolved`, show its
+  state, not the reply's.
 - `wiff render --format json` prints the same folded state as JSON for
-  programmatic use. Each comment reports `updated_seq` and `updated_at`. To order
-  changes or find the most recent one, use `updated_seq`, which always advances;
-  `updated_at` is a display timestamp and, for a comment imported from a forge,
-  can predate an earlier change.
+  programmatic use, with the same flags. The top-level `last_seq` is the `seq`
+  to pass back as `--since-seq`. Each comment reports `changed_seq` (advances on
+  a substantive change) and `updated_seq` (advances on every touch, even a
+  diff-version move). `updated_at` is a display timestamp. For a comment
+  imported from a forge it can predate an earlier change.
 - `wiff comment list` is an optional compact form: one comment per line, number
   first, with its status and location, when you want a terse pass without the
-  bodies and snippets.
+  bodies and snippets. It takes the same flags as `wiff render` except
+  `--no-snippets`.
 
 When you finish addressing a comment, resolve it so the human sees it is done.
 Pass `--agent` here too, so the resolution is attributed to you rather than the
@@ -109,7 +131,12 @@ human:
 
 ```bash
 wiff comment resolve --agent 7
+wiff comment resolve --agent 3 5 7
 ```
+
+Name several comments in one call when you have addressed several. The call is
+all or nothing: if any number is wrong, nothing is resolved, and the error names
+every bad one. Fix the list and run it again.
 
 ## Leaving review comments
 
@@ -156,16 +183,17 @@ wiff comment edit --agent 3 --body "Revised wording."
 wiff comment rm --agent 3
 ```
 
-- `wiff comment resolve <comment>` marks a comment resolved; `--reopen` undoes
-  that. Name the comment by its number or ULID, as everywhere.
+- `wiff comment resolve <comment>...` marks comments resolved. `--reopen` undoes
+  that. Name each comment by its number or ULID, as everywhere.
 - `wiff comment verdict <comment> approve|request_changes|none` sets or clears
   the verdict on your own comment. Only its author may. `wiff render` reports
   each actor's current verdict, reduced from their comments, under a
   `## Verdicts` heading and in a top-level `verdicts` field in the JSON.
 - `wiff comment edit <comment>` rewrites a comment's body from `--body` or
   stdin. You may edit only your own comments.
-- `wiff comment rm <comment>` withdraws a comment. You may withdraw only your
-  own comments.
+- `wiff comment rm <comment>...` withdraws comments. You may withdraw only your
+  own comments. Like `resolve`, it is all or nothing: if any named comment is
+  unknown or is not yours, nothing is withdrawn.
 
 ## Describing the review
 
