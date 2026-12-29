@@ -174,12 +174,11 @@ impl CommentFilter {
 
 #[cfg(test)]
 mod tests {
-    use time::OffsetDateTime;
-    use wiff_core::record::{AuthorKind, CommentNumber, CommentRef, CommentTarget, Seq};
+    use wiff_core::record::{CommentNumber, CommentRef, Seq};
     use wiff_core::review::{CommentState, ReviewState};
 
     use super::{CommentFilter, StatusFilter};
-    use crate::render::fixture::{author, comment, state, ulid};
+    use crate::render::fixture::{reply_under_resolved_root, state, ulid, withdrawn_reply};
     use crate::render::{VisibleThread, visible_threads};
 
     /// Returns one line per thread: the root's number, then the numbers of
@@ -210,24 +209,6 @@ mod tests {
 
     fn select(state: &ReviewState, filter: CommentFilter) -> Vec<String> {
         outline(&filter.select(state).unwrap())
-    }
-
-    /// Returns the fixture with reply #7 withdrawn at seq 12. Its root, #5,
-    /// was already withdrawn at seq 8.
-    fn state_with_withdrawn_reply() -> ReviewState {
-        let mut state = state();
-        let reply = state
-            .comments
-            .iter_mut()
-            .find(|comment| comment.number == Some(CommentNumber(7)))
-            .unwrap();
-        reply.deleted = true;
-        reply.deleted_by = Some(reply.author.clone());
-        reply.deleted_at = Some(OffsetDateTime::UNIX_EPOCH);
-        reply.updated_seq = Seq(12);
-        reply.changed_seq = Seq(12);
-        state.last_seq = Seq(12);
-        state
     }
 
     #[test]
@@ -264,17 +245,7 @@ mod tests {
 
     #[test]
     fn an_open_reply_keeps_its_resolved_root() {
-        let mut state = state();
-        state.comments.push(comment(
-            "00000000000000000000000008",
-            author("opus", AuthorKind::Agent),
-            CommentTarget::Comment {
-                id: ulid("00000000000000000000000002"),
-            },
-            "added them",
-            12,
-        ));
-        state.comments[7].number = Some(CommentNumber(8));
+        let state = reply_under_resolved_root();
         let open = select(
             &state,
             CommentFilter {
@@ -418,7 +389,7 @@ mod tests {
     fn since_seq_selects_a_comment_withdrawn_after_it() {
         // Root #5 was created at 7 and withdrawn at 8. Reply #7 was created at
         // 11 and withdrawn at 12.
-        let state = state_with_withdrawn_reply();
+        let state = withdrawn_reply();
         let after_11 = select(
             &state,
             CommentFilter {
@@ -440,7 +411,7 @@ mod tests {
     #[test]
     fn since_seq_skips_a_comment_created_and_withdrawn_after_it() {
         let after_6 = select(
-            &state_with_withdrawn_reply(),
+            &withdrawn_reply(),
             CommentFilter {
                 since_seq: Some(Seq(6)),
                 ..CommentFilter::default()

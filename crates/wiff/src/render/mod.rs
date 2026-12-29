@@ -8,18 +8,13 @@
 mod json;
 mod list;
 mod markdown;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the renderers and their command-line flags do not use the filter yet"
-    )
-)]
 mod select;
 
 use clap::ValueEnum;
 use wiff_core::record::FileSummary;
 use wiff_core::review::{CommentState, ReviewState, threads};
+
+pub use self::select::CommentFilter;
 
 /// A thread reduced to the root and replies that should be displayed.
 pub(super) struct VisibleThread<'a> {
@@ -39,10 +34,17 @@ pub enum Format {
     Json,
 }
 
-/// Render `state` in the requested `format`.
-pub fn render(state: &ReviewState, format: Format) -> anyhow::Result<String> {
+/// Render the comments of `state` that `filter` selects in the requested
+/// `format`, leaving out snippets and pointers to them when `no_snippets` is
+/// set. Fails when `filter` names a comment `state` does not have.
+pub fn render(
+    state: &ReviewState,
+    format: Format,
+    filter: &CommentFilter,
+    no_snippets: bool,
+) -> anyhow::Result<String> {
     match format {
-        Format::Markdown => Ok(markdown::render(state)),
+        Format::Markdown => markdown::render(state, filter, no_snippets),
         Format::Json => json::render(state),
     }
 }
@@ -112,14 +114,14 @@ mod fixture {
         text.parse().unwrap()
     }
 
-    pub(super) fn author(name: &str, kind: AuthorKind) -> Author {
+    fn author(name: &str, kind: AuthorKind) -> Author {
         Author {
             name: name.to_string(),
             kind,
         }
     }
 
-    pub(super) fn comment(
+    fn comment(
         id: &str,
         author: Author,
         target: CommentTarget,
@@ -167,7 +169,7 @@ mod fixture {
         comments
     }
 
-    pub(super) fn lines(file: &str, start: u32, end: u32) -> CommentTarget {
+    fn lines(file: &str, start: u32, end: u32) -> CommentTarget {
         CommentTarget::Lines {
             file: file.to_string(),
             side: Side::After,
@@ -371,6 +373,41 @@ mod fixture {
         // Number it in append order like the fold does.
         state.comments = number_in_order(state.comments);
         state.last_seq = Seq(13);
+        state
+    }
+
+    /// Returns the same review as [`state`], plus an open reply #8 at seq 12
+    /// under the resolved comment #2.
+    pub(super) fn reply_under_resolved_root() -> ReviewState {
+        let mut state = state();
+        state.comments.push(comment(
+            "00000000000000000000000008",
+            author("opus", AuthorKind::Agent),
+            CommentTarget::Comment {
+                id: ulid("00000000000000000000000002"),
+            },
+            "added them",
+            12,
+        ));
+        state.comments = number_in_order(state.comments);
+        state.last_seq = Seq(12);
+        state
+    }
+
+    /// Returns the same review as [`state`], with reply #7 withdrawn at seq 12.
+    pub(super) fn withdrawn_reply() -> ReviewState {
+        let mut state = state();
+        let reply = state
+            .comments
+            .iter_mut()
+            .find(|comment| comment.id == ulid("00000000000000000000000007"))
+            .expect("reply #7");
+        reply.deleted = true;
+        reply.deleted_by = Some(reply.author.clone());
+        reply.deleted_at = Some(OffsetDateTime::UNIX_EPOCH);
+        reply.updated_seq = Seq(12);
+        reply.changed_seq = Seq(12);
+        state.last_seq = Seq(12);
         state
     }
 }

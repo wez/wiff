@@ -4,7 +4,7 @@ use clap::Args;
 use wiff_core::review::ReviewState;
 
 use super::resolve_session;
-use crate::render::{Format, render};
+use crate::render::{CommentFilter, Format, render};
 
 /// Arguments for `wiff render`.
 #[derive(Debug, Args)]
@@ -25,7 +25,10 @@ impl RenderArgs {
     pub fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
         let state = ReviewState::load(&path)?;
-        print!("{}", render(&state, self.format)?);
+        print!(
+            "{}",
+            render(&state, self.format, &CommentFilter::default(), false)?
+        );
         Ok(())
     }
 }

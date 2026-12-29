@@ -7,16 +7,22 @@ use wiff_core::record::{Anchor, CommentTarget};
 use wiff_core::review::{CommentState, ReviewState};
 use wiff_diff::Side;
 
-use super::visible_threads;
+use super::CommentFilter;
 
-/// Render `state` as markdown. Comments group by file, and within each group a
-/// thread renders as its root followed by its replies. A withdrawn reply drops
-/// out. A withdrawn root shows as a tombstone while it still has a live reply,
-/// and disappears once its whole thread is withdrawn. Within a file group, only
-/// the first comment on a given range shows its snippet, provided its captured
-/// anchor content matches. A later comment on the same range renders a pointer
-/// to the comment that showed it.
-pub(super) fn render(state: &ReviewState) -> String {
+/// Render the comments of `state` that `filter` selects as markdown. Comments
+/// group by file, and within each group a thread renders as its root followed
+/// by its selected replies. A withdrawn root shows as a tombstone while it
+/// heads a thread with a selected reply. Within a file group, only the first
+/// comment on a given range shows its snippet, provided its captured anchor
+/// content matches. A later comment on the same range renders a pointer to the
+/// comment that showed it. With `no_snippets`, the snippet and pointer are
+/// omitted. Fails when `filter` names a comment `state` does not have.
+pub(super) fn render(
+    state: &ReviewState,
+    filter: &CommentFilter,
+    no_snippets: bool,
+) -> anyhow::Result<String> {
+    let threads = filter.select(state)?;
     let mut out = String::new();
     out.push_str(&format!("# Review {}\n\n", state.session.id));
     out.push_str(&format!("- project: {}\n", state.session.project));
@@ -30,6 +36,7 @@ pub(super) fn render(state: &ReviewState) -> String {
         )),
         None => out.push_str("- version: none\n"),
     }
+    out.push_str(&format!("- seq: {}\n", state.last_seq));
 
     if let Some(description) = &state.description {
         // The `## Description` heading is wiff's own; the title renders as its
@@ -65,7 +72,7 @@ pub(super) fn render(state: &ReviewState) -> String {
 
     let mut roots: Vec<&CommentState> = Vec::new();
     let mut replies: HashMap<Ulid, Vec<&CommentState>> = HashMap::new();
-    for thread in visible_threads(state) {
+    for thread in threads {
         roots.push(thread.root);
         replies.insert(thread.root.id, thread.replies);
     }
@@ -73,19 +80,19 @@ pub(super) fn render(state: &ReviewState) -> String {
     out.push_str("\n## Comments\n");
     if roots.is_empty() {
         out.push_str("\nNo comments.\n");
-        return out;
+        return Ok(out);
     }
     for (heading, group) in group_by_file(&roots) {
         out.push_str(&format!("\n### {heading}\n\n"));
         let mut shown: Vec<ShownSnippet> = Vec::new();
         for comment in group {
-            out.push_str(&comment_block(comment, &mut shown));
+            out.push_str(&comment_block(comment, &mut shown, no_snippets));
             for reply in replies.get(&comment.id).into_iter().flatten() {
                 out.push_str(&reply_block(reply));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// A snippet already emitted within a file group, matched against the target
@@ -103,8 +110,13 @@ struct ShownSnippet<'a> {
 /// Renders one comment as a markdown bullet, handle first: its handle,
 /// metadata, body, and code context. A snippet already shown for the same range
 /// and anchor content within the file group renders as a pointer to the comment
-/// that showed it.
-fn comment_block<'a>(comment: &'a CommentState, shown: &mut Vec<ShownSnippet<'a>>) -> String {
+/// that showed it. With `no_snippets`, neither a snippet nor a pointer to one
+/// renders.
+fn comment_block<'a>(
+    comment: &'a CommentState,
+    shown: &mut Vec<ShownSnippet<'a>>,
+    no_snippets: bool,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "- {} {} by {} ({}){}\n",
@@ -117,7 +129,7 @@ fn comment_block<'a>(comment: &'a CommentState, shown: &mut Vec<ShownSnippet<'a>
     for line in comment.body.trim_end().lines() {
         out.push_str(&format!("  {line}\n"));
     }
-    if let Some(anchor) = &comment.anchor {
+    if let Some(anchor) = comment.anchor.as_ref().filter(|_| !no_snippets) {
         if comment.deleted {
             // A withdrawn comment is never a dedup source: a later live comment
             // must not point a reader at a tombstone.
@@ -332,19 +344,26 @@ fn plural(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use wiff_core::record::Seq;
+
     use super::render;
-    use crate::render::fixture::state;
+    use crate::render::CommentFilter;
+    use crate::render::fixture::{
+        reply_under_resolved_root, shared_anchors, state, withdrawn_reply,
+    };
+    use crate::render::select::StatusFilter;
 
     #[test]
     fn markdown_groups_comments_threading_replies_and_tombstoning_withdrawn_roots() {
         #[rustfmt::skip]
         wince::snapshot_str!(
-            render(&state()),
+            render(&state(), &CommentFilter::default(), false).unwrap(),
             "# Review 000000000\n",
             "\n",
             "- project: demo\n",
             "- source: git working copy\n",
             "- version: v0 (1 file)\n",
+            "- seq: 11\n",
             "\n",
             "## Description\n",
             "\n",
@@ -394,12 +413,13 @@ mod tests {
     fn markdown_shows_a_shared_anchor_once_but_not_across_sides() {
         #[rustfmt::skip]
         wince::snapshot_str!(
-            render(&crate::render::fixture::shared_anchors()),
+            render(&shared_anchors(), &CommentFilter::default(), false).unwrap(),
             "# Review 000000000\n",
             "\n",
             "- project: demo\n",
             "- source: git working copy\n",
             "- version: v0 (1 file)\n",
+            "- seq: 13\n",
             "\n",
             "## Description\n",
             "\n",
@@ -454,6 +474,200 @@ mod tests {
             "\n",
             "- #4 lines 5-6 (after) by dev (human) [shifted, request_changes, changed by opus (agent)]\n",
             "  moved code\n",
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_a_resolved_root_for_its_open_reply() {
+        let filter = CommentFilter {
+            status: StatusFilter::Open,
+            ..CommentFilter::default()
+        };
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&reply_under_resolved_root(), &filter, false).unwrap(),
+            "# Review 000000000\n",
+            "\n",
+            "- project: demo\n",
+            "- source: git working copy\n",
+            "- version: v0 (1 file)\n",
+            "- seq: 12\n",
+            "\n",
+            "## Description\n",
+            "\n",
+            "**Tidy the parser**\n",
+            "\n",
+            "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Verdicts\n",
+            "\n",
+            "- wez (human): approve\n",
+            "- dev (human): request_changes\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### Review\n",
+            "\n",
+            "- #3 review by wez (human) [approve]\n",
+            "  overall solid\n",
+            "\n",
+            "### main.rs\n",
+            "\n",
+            "- #2 whole file by assistant (agent) [resolved by wez (human)]\n",
+            "  needs tests\n",
+            "  - #8 reply by opus (agent)\n",
+            "    added them\n",
+            "- #1 line 2 (after) by wez (human)\n",
+            "  why 3?\n",
+            "\n",
+            "  ```rust\n",
+            "       1 | let a = 1;\n",
+            "  >    2 | let b = 3;\n",
+            "       3 | let c = 4;\n",
+            "  ```\n",
+            "  - #6 reply by opus (agent)\n",
+            "    3 is the loop bound\n",
+            "- #5 line 9 (after) by wez (human) [withdrawn by wez (human)]\n",
+            "  never mind\n",
+            "  - #7 reply by dev (human)\n",
+            "    still relevant though\n",
+            "\n",
+            "### other.rs\n",
+            "\n",
+            "- #4 lines 5-6 (after) by dev (human) [shifted, request_changes, changed by opus (agent)]\n",
+            "  moved code\n",
+        );
+    }
+
+    #[test]
+    fn markdown_without_snippets_leaves_out_code_context() {
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&state(), &CommentFilter::default(), true).unwrap(),
+            "# Review 000000000\n",
+            "\n",
+            "- project: demo\n",
+            "- source: git working copy\n",
+            "- version: v0 (1 file)\n",
+            "- seq: 11\n",
+            "\n",
+            "## Description\n",
+            "\n",
+            "**Tidy the parser**\n",
+            "\n",
+            "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Verdicts\n",
+            "\n",
+            "- wez (human): approve\n",
+            "- dev (human): request_changes\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### Review\n",
+            "\n",
+            "- #3 review by wez (human) [approve]\n",
+            "  overall solid\n",
+            "\n",
+            "### main.rs\n",
+            "\n",
+            "- #2 whole file by assistant (agent) [resolved by wez (human)]\n",
+            "  needs tests\n",
+            "- #1 line 2 (after) by wez (human)\n",
+            "  why 3?\n",
+            "  - #6 reply by opus (agent)\n",
+            "    3 is the loop bound\n",
+            "- #5 line 9 (after) by wez (human) [withdrawn by wez (human)]\n",
+            "  never mind\n",
+            "  - #7 reply by dev (human)\n",
+            "    still relevant though\n",
+            "\n",
+            "### other.rs\n",
+            "\n",
+            "- #4 lines 5-6 (after) by dev (human) [shifted, request_changes, changed by opus (agent)]\n",
+            "  moved code\n",
+        );
+    }
+
+    #[test]
+    fn markdown_shows_a_snippet_whose_first_comment_is_filtered_out() {
+        let filter = CommentFilter {
+            author: Some("assistant".to_string()),
+            ..CommentFilter::default()
+        };
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&shared_anchors(), &filter, false).unwrap(),
+            "# Review 000000000\n",
+            "\n",
+            "- project: demo\n",
+            "- source: git working copy\n",
+            "- version: v0 (1 file)\n",
+            "- seq: 13\n",
+            "\n",
+            "## Description\n",
+            "\n",
+            "**Tidy the parser**\n",
+            "\n",
+            "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Verdicts\n",
+            "\n",
+            "- wez (human): approve\n",
+            "- dev (human): request_changes\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### main.rs\n",
+            "\n",
+            "- #2 whole file by assistant (agent) [resolved by wez (human)]\n",
+            "  needs tests\n",
+            "- #8 line 2 (after) by assistant (agent)\n",
+            "  also why 3?\n",
+            "\n",
+            "  ```rust\n",
+            "       1 | let a = 1;\n",
+            "  >    2 | let b = 3;\n",
+            "       3 | let c = 4;\n",
+            "  ```\n",
+        );
+    }
+
+    #[test]
+    fn markdown_since_seq_shows_a_reply_withdrawn_after_it() {
+        let filter = CommentFilter {
+            since_seq: Some(Seq(11)),
+            ..CommentFilter::default()
+        };
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&withdrawn_reply(), &filter, false).unwrap(),
+            "# Review 000000000\n",
+            "\n",
+            "- project: demo\n",
+            "- source: git working copy\n",
+            "- version: v0 (1 file)\n",
+            "- seq: 12\n",
+            "\n",
+            "## Description\n",
+            "\n",
+            "**Tidy the parser**\n",
+            "\n",
+            "Split the lexer out and cover it with tests.\n",
+            "\n",
+            "## Verdicts\n",
+            "\n",
+            "- wez (human): approve\n",
+            "- dev (human): request_changes\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### main.rs\n",
+            "\n",
+            "- #5 line 9 (after) by wez (human) [withdrawn by wez (human)]\n",
+            "  never mind\n",
+            "  - #7 reply by dev (human) [withdrawn by dev (human)]\n",
+            "    still relevant though\n",
         );
     }
 }

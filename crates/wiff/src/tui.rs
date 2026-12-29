@@ -2624,8 +2624,13 @@ synced to v2
         // changed line marked, with the line above and below as context. The
         // session's id is variable, so it is normalized before the comparison.
         let state = ReviewState::load(&session_path).expect("reload state");
-        let rendered = crate::render::render(&state, crate::render::Format::Markdown)
-            .expect("render markdown");
+        let rendered = crate::render::render(
+            &state,
+            crate::render::Format::Markdown,
+            &crate::render::CommentFilter::default(),
+            false,
+        )
+        .expect("render markdown");
         let normalized = rendered.replace(&state.session.id.to_string(), "SESSION");
         #[rustfmt::skip]
         wince::snapshot_str!(
@@ -2635,6 +2640,7 @@ synced to v2
             "- project: demo\n",
             "- source: git working copy\n",
             "- version: v0 (1 file)\n",
+            "- seq: 2\n",
             "\n",
             "## Comments\n",
             "\n",
@@ -2739,8 +2745,13 @@ synced to v2
         // gamma above it, proving the capture read the version the draft rebased
         // onto rather than the v0 it was authored against.
         let state = ReviewState::load(&session_path).expect("reload state");
-        let rendered = crate::render::render(&state, crate::render::Format::Markdown)
-            .expect("render markdown");
+        let rendered = crate::render::render(
+            &state,
+            crate::render::Format::Markdown,
+            &crate::render::CommentFilter::default(),
+            false,
+        )
+        .expect("render markdown");
         let normalized = rendered.replace(&state.session.id.to_string(), "SESSION");
         #[rustfmt::skip]
         wince::snapshot_str!(
@@ -2750,6 +2761,7 @@ synced to v2
             "- project: demo\n",
             "- source: git working copy\n",
             "- version: v1 (1 file)\n",
+            "- seq: 3\n",
             "\n",
             "## Comments\n",
             "\n",
