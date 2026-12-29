@@ -307,7 +307,6 @@ fn a_fresh_pull_imports_every_comment_placement() {
       "target": "review"
     },
     "version": 0,
-    "anchor": null,
     "body": "overall this looks fine",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -348,7 +347,6 @@ fn a_fresh_pull_imports_every_comment_placement() {
       "id": "00000000000000000000000001"
     },
     "version": 0,
-    "anchor": null,
     "body": "replying to alice",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -453,7 +451,6 @@ fn a_fresh_pull_imports_every_comment_placement() {
       "file": "f.txt"
     },
     "version": 0,
-    "anchor": null,
     "body": "line no longer in the diff",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -630,7 +627,6 @@ fn a_concurrent_forge_edit_wins_over_an_unpushed_local_edit() {
       "target": "review"
     },
     "version": 0,
-    "anchor": null,
     "body": "on reflection, needs work",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -770,7 +766,6 @@ fn a_later_pull_edits_resolves_and_withdraws() {
       "target": "review"
     },
     "version": 0,
-    "anchor": null,
     "body": "on reflection, request changes",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -815,7 +810,6 @@ fn a_later_pull_edits_resolves_and_withdraws() {
       "id": "00000000000000000000000001"
     },
     "version": 0,
-    "anchor": null,
     "body": "replying to alice",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -920,7 +914,6 @@ fn a_later_pull_edits_resolves_and_withdraws() {
       "file": "f.txt"
     },
     "version": 0,
-    "anchor": null,
     "body": "line no longer in the diff",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-06-01T09:00:00Z",
@@ -1025,7 +1018,6 @@ fn a_duplicate_origin_is_reconciled_once() {
       "target": "review"
     },
     "version": 0,
-    "anchor": null,
     "body": "said once",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -1091,7 +1083,6 @@ fn a_reply_listed_before_its_parent_still_threads() {
       "target": "review"
     },
     "version": 0,
-    "anchor": null,
     "body": "asked first",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -1132,7 +1123,6 @@ fn a_reply_listed_before_its_parent_still_threads() {
       "id": "00000000000000000000000001"
     },
     "version": 0,
-    "anchor": null,
     "body": "answering first",
     "created_at": "2024-03-01T12:00:00Z",
     "updated_at": "2024-03-01T12:00:00Z",
@@ -1195,7 +1185,6 @@ fn a_fresh_pull_imports_each_review_verdict() {
         r#"{
   "comments": [
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "alice"
@@ -1236,7 +1225,6 @@ fn a_fresh_pull_imports_each_review_verdict() {
       "version": 0
     },
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "bob"
@@ -1277,7 +1265,6 @@ fn a_fresh_pull_imports_each_review_verdict() {
       "version": 0
     },
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "carol"
@@ -1354,7 +1341,6 @@ fn a_dismissed_review_imports_without_a_verdict() {
         r#"{
   "comments": [
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "alice"
@@ -1433,7 +1419,6 @@ fn a_later_pull_tracks_a_review_edit_and_dismissal() {
         r#"{
   "comments": [
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "alice"
@@ -1544,7 +1529,6 @@ fn a_review_listed_twice_is_reconciled_once() {
         r#"{
   "comments": [
     {
-      "anchor": null,
       "author": {
         "kind": "human",
         "name": "alice"

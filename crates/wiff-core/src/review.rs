@@ -190,6 +190,7 @@ pub struct CommentState {
     /// The diff version it currently anchors to.
     pub version: VersionNumber,
     /// The captured content for rebasing, for line-range targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     /// The current body text.
     pub body: String,

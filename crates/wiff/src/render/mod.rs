@@ -45,7 +45,7 @@ pub fn render(
 ) -> anyhow::Result<String> {
     match format {
         Format::Markdown => markdown::render(state, filter, no_snippets),
-        Format::Json => json::render(state),
+        Format::Json => json::render(state, filter, no_snippets),
     }
 }
 
@@ -72,16 +72,6 @@ fn visible_threads(state: &ReviewState) -> Vec<VisibleThread<'_>> {
                 replies,
             })
         })
-        .collect()
-}
-
-/// The visible comments flattened in thread order: each root followed by its
-/// live replies. A reply is never emitted without its root, which stays present
-/// as a tombstone once withdrawn.
-fn live_comments(state: &ReviewState) -> Vec<&CommentState> {
-    visible_threads(state)
-        .into_iter()
-        .flat_map(|thread| std::iter::once(thread.root).chain(thread.replies))
         .collect()
 }
 
