@@ -15,7 +15,7 @@ use wiff_diff::{Diff, FileDiff, LineNo, Section, SectionMatchers, Side};
 
 use crate::rebase::locate_landmark;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Refusal, RefusedComment, Result};
 use crate::record::{
     Anchor, Author, BodyMarker, CommentCreate, CommentEvent, CommentEventKind, CommentReanchor,
     CommentTarget, DiffVersionRecord, Disposition, ExternalRef, Record, RecordBody, Seq,
@@ -319,6 +319,93 @@ pub fn delete_comment(
     }
     log.append(&mut lock, delete_event(id, author))?;
     Ok(comment)
+}
+
+/// Set the resolved state of each comment in `ids`, attributing the change to
+/// `author`.
+///
+/// If any id does not name a comment in the session, the whole call fails
+/// without changing anything. Its error names every such id.
+///
+/// Returns the comments as they were before the change, in the order first
+/// named.
+pub fn set_resolved_many(
+    log: &mut SessionLog,
+    ids: &[Ulid],
+    resolved: bool,
+    author: Author,
+    wait: LockWait,
+) -> Result<Vec<CommentState>> {
+    change_many(
+        log,
+        ids,
+        wait,
+        |_| None,
+        |id| resolve_event(id, author.clone(), resolved),
+    )
+}
+
+/// Withdraw each comment in `ids`, appending one delete tombstone per distinct
+/// id, attributed to `author`. A human may withdraw any comment, while an agent
+/// may withdraw only its own. When any id doesn't name a comment in the
+/// session, or a comment `author` may not withdraw, nothing is appended and the
+/// error names every such id. Returns the comments as they were before the
+/// change, in the order first named.
+pub fn delete_comments(
+    log: &mut SessionLog,
+    ids: &[Ulid],
+    author: Author,
+    wait: LockWait,
+) -> Result<Vec<CommentState>> {
+    change_many(
+        log,
+        ids,
+        wait,
+        |comment| (!author.may_edit_or_withdraw(&comment.author)).then_some(Refusal::ForeignDelete),
+        |id| delete_event(id, author.clone()),
+    )
+}
+
+/// Append `event` for each distinct comment in `ids` under one lock, after
+/// checking every one of them. If the session lacks a comment, or `refuse`
+/// rejects one, the whole change fails before anything is appended.
+fn change_many(
+    log: &mut SessionLog,
+    ids: &[Ulid],
+    wait: LockWait,
+    refuse: impl Fn(&CommentState) -> Option<Refusal>,
+    event: impl Fn(Ulid) -> RecordBody,
+) -> Result<Vec<CommentState>> {
+    let (mut lock, records) = log.lock_and_sync(wait)?;
+    let state = fold(&records)?;
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+    let mut refused = Vec::new();
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let reason = match state.comments.iter().find(|comment| comment.id == id) {
+            None => Some(Refusal::Unknown),
+            Some(comment) => {
+                let reason = refuse(comment);
+                if reason.is_none() {
+                    targets.push(comment.clone());
+                }
+                reason
+            }
+        };
+        if let Some(reason) = reason {
+            refused.push(RefusedComment { id, reason });
+        }
+    }
+    if !refused.is_empty() {
+        return Err(Error::BatchRefused(refused));
+    }
+    for comment in &targets {
+        log.append(&mut lock, event(comment.id))?;
+    }
+    Ok(targets)
 }
 
 /// Edit an existing comment's body, appending an edit record attributed to

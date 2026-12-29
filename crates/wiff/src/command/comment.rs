@@ -7,9 +7,10 @@ use clap::{Args, Subcommand};
 use ulid::Ulid;
 use wiff_config::Config;
 use wiff_core::record::{CommentRef, CommentTarget, Disposition};
-use wiff_core::review::ReviewState;
+use wiff_core::review::{CommentState, ReviewState};
 use wiff_core::{
-    DraftComment, LockWait, SessionLog, delete_comment, edit_comment, set_disposition, set_resolved,
+    DraftComment, LockWait, SessionLog, delete_comments, edit_comment, set_disposition,
+    set_resolved_many,
 };
 use wiff_diff::{LineNo, SectionMatchers, Side};
 
@@ -47,11 +48,11 @@ enum CommentCommand {
     Edit(CommentEditArgs),
     /// List a session's comments with their ids.
     List(CommentListArgs),
-    /// Mark a comment resolved, or reopen it.
+    /// Mark comments resolved, or reopen them.
     Resolve(CommentResolveArgs),
     /// Set or clear a comment's verdict.
     Verdict(CommentVerdictArgs),
-    /// Withdraw a comment.
+    /// Withdraw comments.
     Rm(CommentRmArgs),
 }
 
@@ -233,9 +234,11 @@ impl CommentListArgs {
 /// Arguments for `wiff comment resolve`.
 #[derive(Debug, Args)]
 struct CommentResolveArgs {
-    /// The comment to resolve, named by its number or ULID.
-    id: String,
-    /// Reopen the comment instead of resolving it.
+    /// The comments to resolve, each named by its number or ULID. If any named
+    /// comment cannot be resolved, none is.
+    #[arg(required = true, value_name = "ID")]
+    ids: Vec<String>,
+    /// Reopen the comments instead of resolving them.
     #[arg(long)]
     reopen: bool,
     /// The author's display name.
@@ -244,7 +247,7 @@ struct CommentResolveArgs {
     /// Attribute the change to an agent rather than a human.
     #[arg(long)]
     agent: bool,
-    /// Resolve a comment in a specific session by id instead of the active one.
+    /// Resolve comments in a specific session by id instead of the active one.
     #[arg(long)]
     session: Option<String>,
     /// Force the project bucket name when it cannot be derived from the cwd.
@@ -253,18 +256,22 @@ struct CommentResolveArgs {
 }
 
 impl CommentResolveArgs {
-    /// Toggle a comment's resolved state and report the outcome.
+    /// Resolves or reopens the named comments, printing one line per comment.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
-        let author = resolve_author(self.agent, self.author.clone())?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = set_resolved(&mut log, id, !self.reopen, author, LockWait::Block)?;
-        let verb = if self.reopen { "reopened" } else { "resolved" };
-        // The user named the comment, so echo the ULID rather than the number:
-        // it shows the underlying cross-session identity of what they acted on.
-        println!("{verb} comment {}", comment.id);
+        print!("{}", self.output(&path)?);
         Ok(())
+    }
+
+    /// Sets the resolved state of the named comments in the session log at
+    /// `path`, returning one line per comment changed.
+    fn output(&self, path: &Path) -> anyhow::Result<String> {
+        let ids = resolve_comment_refs(path, &self.ids)?;
+        let author = resolve_author(self.agent, self.author.clone())?;
+        let mut log = SessionLog::open(path)?;
+        let comments = set_resolved_many(&mut log, &ids, !self.reopen, author, LockWait::Block)?;
+        let verb = if self.reopen { "reopened" } else { "resolved" };
+        Ok(report(verb, &comments))
     }
 }
 
@@ -318,16 +325,18 @@ fn verdict_outcome(id: Ulid, disposition: Option<Disposition>) -> String {
 /// Arguments for `wiff comment rm`.
 #[derive(Debug, Args)]
 struct CommentRmArgs {
-    /// The comment to withdraw, named by its number or ULID. A human may
-    /// withdraw any comment; an agent may withdraw only its own.
-    id: String,
+    /// The comments to withdraw, each named by its number or ULID. A human may
+    /// withdraw any comment. An agent may withdraw only comments it wrote. If
+    /// any named comment cannot be withdrawn, none is.
+    #[arg(required = true, value_name = "ID")]
+    ids: Vec<String>,
     /// The author's display name.
     #[arg(long)]
     author: Option<String>,
     /// Attribute the withdrawal to an agent rather than a human.
     #[arg(long)]
     agent: bool,
-    /// Withdraw a comment in a specific session by id instead of the active one.
+    /// Withdraw comments in a specific session by id instead of the active one.
     #[arg(long)]
     session: Option<String>,
     /// Force the project bucket name when it cannot be derived from the cwd.
@@ -336,18 +345,32 @@ struct CommentRmArgs {
 }
 
 impl CommentRmArgs {
-    /// Withdraw a comment and report the outcome.
+    /// Withdraws the comments named by `self.ids` and prints one line per
+    /// comment withdrawn.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
-        let author = resolve_author(self.agent, self.author.clone())?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = delete_comment(&mut log, id, author, LockWait::Block)?;
-        // Echo the ULID, not the number: it shows the cross-session identity of
-        // the comment the user named.
-        println!("withdrew comment {}", comment.id);
+        print!("{}", self.output(&path)?);
         Ok(())
     }
+
+    /// Withdraws the named comments in the session log at `path`, returning
+    /// one line per comment withdrawn.
+    fn output(&self, path: &Path) -> anyhow::Result<String> {
+        let ids = resolve_comment_refs(path, &self.ids)?;
+        let author = resolve_author(self.agent, self.author.clone())?;
+        let mut log = SessionLog::open(path)?;
+        let comments = delete_comments(&mut log, &ids, author, LockWait::Block)?;
+        Ok(report("withdrew", &comments))
+    }
+}
+
+/// Returns one line per comment saying `verb` was done to it, naming both its
+/// number and its ULID.
+fn report(verb: &str, comments: &[CommentState]) -> String {
+    comments
+        .iter()
+        .map(|comment| format!("{verb} comment {} ({})\n", comment.handle(), comment.id))
+        .collect()
 }
 
 /// A verdict word accepted on the command line: sign off, ask for changes, or
@@ -392,6 +415,29 @@ fn resolve_comment_ref(path: &Path, reference: &str) -> anyhow::Result<Ulid> {
         CommentRef::Ulid(id) => Ok(id),
         reference => Ok(ReviewState::load(path)?.resolve_ref(reference)?),
     }
+}
+
+/// Returns the stable ids of the comments named by `references`, in order.
+/// Fails with one error naming every reference that is malformed or names an
+/// unknown number.
+fn resolve_comment_refs(path: &Path, references: &[String]) -> anyhow::Result<Vec<Ulid>> {
+    let state = ReviewState::load(path)?;
+    let mut ids = Vec::new();
+    let mut problems = Vec::new();
+    for reference in references {
+        match reference.parse::<CommentRef>() {
+            Err(message) => problems.push(message),
+            Ok(CommentRef::Ulid(id)) => ids.push(id),
+            Ok(reference) => match state.resolve_ref(reference) {
+                Ok(id) => ids.push(id),
+                Err(error) => problems.push(error.to_string()),
+            },
+        }
+    }
+    if !problems.is_empty() {
+        bail!("{}; nothing was changed", problems.join("; "));
+    }
+    Ok(ids)
 }
 
 /// Which side of the diff a line-range comment refers to.
@@ -453,8 +499,102 @@ mod tests {
     use wiff_core::record::{Author, AuthorKind, CommentTarget, Disposition, SourceKind};
     use wiff_core::{CapturedDiff, DraftComment, LockWait, ProjectIdentity, create_session};
 
-    use super::{CommentListArgs, VerdictArg, resolve_comment_ref, verdict_outcome};
+    use super::{
+        CommentListArgs, CommentResolveArgs, CommentRmArgs, VerdictArg, resolve_comment_ref,
+        verdict_outcome,
+    };
     use crate::testutil::review_session;
+
+    // `CommentResolveArgs` is a `clap::Args`. It flattens into a command but
+    // cannot be parsed from an argv, so this top-level `clap::Parser` wraps it.
+    #[derive(clap::Parser)]
+    struct ResolveCli {
+        #[command(flatten)]
+        args: CommentResolveArgs,
+    }
+
+    // `CommentRmArgs` is a `clap::Args`. It flattens into a command but cannot
+    // be parsed from an argv, so this top-level `clap::Parser` wraps it.
+    #[derive(clap::Parser)]
+    struct RmCli {
+        #[command(flatten)]
+        args: CommentRmArgs,
+    }
+
+    /// Returns `text` with comment ULIDs from the session log at `path`
+    /// masked.
+    fn mask_ulids(path: &Path, text: &str) -> String {
+        let state = wiff_core::review::ReviewState::load(path).unwrap();
+        state
+            .comments
+            .iter()
+            .fold(text.to_string(), |text, comment| {
+                text.replace(
+                    &comment.id.to_string(),
+                    &format!("ULID{}", comment.handle()),
+                )
+            })
+    }
+
+    /// Returns the records of the session log at `path`.
+    fn records(path: &Path) -> Vec<wiff_core::record::Record> {
+        wiff_core::session::read_records(path).unwrap()
+    }
+
+    #[test]
+    fn resolve_reports_each_comment_it_resolves() {
+        let base = tempfile::tempdir().unwrap();
+        let log = review_session(base.path());
+        let cli =
+            <ResolveCli as clap::Parser>::try_parse_from(["resolve", "2", "#3", "--author", "wez"])
+                .unwrap();
+        let out = cli.args.output(log.path()).unwrap();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            mask_ulids(log.path(), &out),
+            "resolved comment #2 (ULID#2)\n",
+            "resolved comment #3 (ULID#3)\n",
+        );
+    }
+
+    #[test]
+    fn rm_refuses_the_whole_batch_when_an_agent_names_anothers_comment() {
+        let base = tempfile::tempdir().unwrap();
+        let log = review_session(base.path());
+        let before = records(log.path());
+        let cli = <RmCli as clap::Parser>::try_parse_from([
+            "rm",
+            "2",
+            "3",
+            "--agent",
+            "--author",
+            "assistant",
+        ])
+        .unwrap();
+        let error = cli.args.output(log.path()).unwrap_err().to_string();
+        wince::snapshot_str!(
+            mask_ulids(log.path(), &error),
+            "cannot withdraw comment ULID#3: an agent may only withdraw its own comments; nothing was changed"
+        );
+        wince::assert_eq!(records(log.path()), before);
+    }
+
+    #[test]
+    fn resolve_names_every_unknown_number_and_changes_nothing() {
+        let base = tempfile::tempdir().unwrap();
+        let log = review_session(base.path());
+        let before = records(log.path());
+        let cli = <ResolveCli as clap::Parser>::try_parse_from([
+            "resolve", "2", "8", "#9", "--author", "wez",
+        ])
+        .unwrap();
+        let error = cli.args.output(log.path()).unwrap_err().to_string();
+        wince::snapshot_str!(
+            error,
+            "no comment #8 in this session; no comment #9 in this session; nothing was changed"
+        );
+        wince::assert_eq!(records(log.path()), before);
+    }
 
     /// A test-only `clap::Parser` that flattens in `CommentListArgs`.
     #[derive(clap::Parser)]

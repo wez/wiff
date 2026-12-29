@@ -33,13 +33,13 @@ pub use capture::{
 };
 pub use comment::{
     AddedComment, AnchorFailures, DraftComment, capture_draft_anchors, delete_comment,
-    edit_comment, set_disposition, set_resolved,
+    delete_comments, edit_comment, set_disposition, set_resolved, set_resolved_many,
 };
 pub use compare::{Comparison, LineOrigin, compare_versions};
 pub use config::AuthorDefaults;
 pub use description::set_description;
 pub use draft::{DraftBuffer, EffectiveComment, EffectiveDescription, draft_create};
-pub use error::{Error, Result};
+pub use error::{Error, Refusal, RefusedComment, Result};
 pub use hash::SidebandHash;
 pub use identity::{ProjectIdentity, ScmType};
 pub use rebase::{RebaseOutcome, rebase_line_comment};

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 use ulid::Ulid;
+use wiff_core::comment::{delete_event, resolve_event};
 use wiff_core::record::{
     Anchor, Author, AuthorKind, CommentEvent, CommentEventKind, CommentTarget, DiffVersionRecord,
     Disposition, FORMAT_VERSION, FileSummary, RecordBody, Seq, SessionHeader, SourceKind,
@@ -12,9 +13,9 @@ use wiff_core::record::{
 use wiff_core::review::{CommentState, fold};
 use wiff_core::session::read_records;
 use wiff_core::{
-    CapturedDiff, DraftComment, Error, LockWait, ProjectIdentity, SessionLog, SidebandHash,
-    capture_draft_anchors, create_session, delete_comment, draft_create, edit_comment,
-    set_disposition, set_resolved,
+    CapturedDiff, DraftComment, Error, LockWait, ProjectIdentity, Refusal, RefusedComment,
+    SessionLog, SidebandHash, capture_draft_anchors, create_session, delete_comment,
+    delete_comments, draft_create, edit_comment, set_disposition, set_resolved, set_resolved_many,
 };
 use wiff_diff::{FileStatus, LineNo, Side};
 
@@ -1050,4 +1051,118 @@ fn a_file_outside_the_diff_cannot_be_anchored() {
         error,
         "cannot anchor comment: nope.rs is not part of diff v0"
     );
+}
+
+/// Appends a review comment by `author` and returns its id.
+fn add_review_comment(log: &mut SessionLog, author: Author, body: &str) -> Ulid {
+    DraftComment {
+        author,
+        target: CommentTarget::Review,
+        body: body.to_string(),
+        disposition: None,
+    }
+    .append(
+        log,
+        LockWait::Block,
+        &wiff_diff::SectionMatchers::builtins(),
+    )
+    .unwrap()
+    .id
+}
+
+/// Returns the bodies of the records `log` holds.
+fn bodies(log: &SessionLog) -> Vec<RecordBody> {
+    read_records(log.path())
+        .unwrap()
+        .into_iter()
+        .map(|record| record.body)
+        .collect()
+}
+
+#[test]
+fn a_batch_naming_an_unknown_comment_changes_nothing() {
+    let (_base, mut log) = session();
+    let known = add_review_comment(&mut log, human("wez"), "known");
+    let missing = Ulid::from_string("0000000000000000000000000Z").unwrap();
+    let before = bodies(&log);
+    let error = set_resolved_many(
+        &mut log,
+        &[known, missing],
+        true,
+        human("wez"),
+        LockWait::Block,
+    )
+    .unwrap_err();
+    wince::assert_eq!(
+        error.to_string(),
+        "no comment 0000000000000000000000000Z in this session; nothing was changed".to_string()
+    );
+    let Error::BatchRefused(refused) = error else {
+        panic!("expected a refused batch, got {error:?}");
+    };
+    wince::assert_eq!(
+        refused,
+        vec![RefusedComment {
+            id: missing,
+            reason: Refusal::Unknown,
+        }]
+    );
+    wince::assert_eq!(bodies(&log), before);
+}
+
+#[test]
+fn an_agent_batch_withdrawal_of_another_authors_comment_changes_nothing() {
+    let (_base, mut log) = session();
+    let own = add_review_comment(&mut log, agent("opus"), "mine");
+    let foreign = add_review_comment(&mut log, human("wez"), "theirs");
+    let before = bodies(&log);
+    let error =
+        delete_comments(&mut log, &[own, foreign], agent("opus"), LockWait::Block).unwrap_err();
+    wince::assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot withdraw comment {foreign}: an agent may only withdraw its own comments; \
+             nothing was changed"
+        )
+    );
+    wince::assert_eq!(bodies(&log), before);
+}
+
+#[test]
+fn a_batch_naming_a_comment_twice_changes_it_once() {
+    let (_base, mut log) = session();
+    let id = add_review_comment(&mut log, human("wez"), "once");
+    let mut expected = bodies(&log);
+    let changed =
+        set_resolved_many(&mut log, &[id, id], true, human("wez"), LockWait::Block).unwrap();
+    wince::assert_eq!(
+        changed.iter().map(|comment| comment.id).collect::<Vec<_>>(),
+        vec![id]
+    );
+    expected.push(resolve_event(id, human("wez"), true));
+    wince::assert_eq!(bodies(&log), expected);
+}
+
+#[test]
+fn a_valid_batch_appends_one_event_per_comment() {
+    let (_base, mut log) = session();
+    let first = add_review_comment(&mut log, human("wez"), "first");
+    let second = add_review_comment(&mut log, human("wez"), "second");
+    let mut expected = bodies(&log);
+    set_resolved_many(
+        &mut log,
+        &[second, first],
+        true,
+        human("wez"),
+        LockWait::Block,
+    )
+    .unwrap();
+    expected.push(resolve_event(second, human("wez"), true));
+    expected.push(resolve_event(first, human("wez"), true));
+    let after_resolve = expected.clone();
+    wince::assert_eq!(bodies(&log), after_resolve);
+    delete_comments(&mut log, &[first, second], human("wez"), LockWait::Block).unwrap();
+    expected.push(delete_event(first, human("wez")));
+    expected.push(delete_event(second, human("wez")));
+    wince::assert_eq!(bodies(&log), expected);
 }

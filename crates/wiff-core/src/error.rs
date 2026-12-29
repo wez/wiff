@@ -146,6 +146,11 @@ pub enum Error {
     #[error("cannot edit comment {0}: an agent may only edit its own comments")]
     ForeignEdit(Ulid),
 
+    /// A change to several comments named at least one it could not apply to,
+    /// so it changed none of them.
+    #[error("{}; nothing was changed", join_refusals(.0))]
+    BatchRefused(Vec<RefusedComment>),
+
     /// An edit named a comment that has been withdrawn. A tombstoned comment's
     /// body is fixed; rewriting it would change the text a later restore brings
     /// back and, for a forge-linked comment, stage a spurious unpushed change.
@@ -176,6 +181,42 @@ pub enum Error {
         /// Why it could not be included.
         reason: String,
     },
+}
+
+/// A comment that a batch change could not apply to, paired with why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusedComment {
+    /// The comment's id.
+    pub id: Ulid,
+    /// Why the change could not apply to it.
+    pub reason: Refusal,
+}
+
+/// Why a change could not apply to a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The session doesn't have any comment with this id.
+    Unknown,
+    /// An agent tried to withdraw a comment another author wrote.
+    ForeignDelete,
+}
+
+impl std::fmt::Display for RefusedComment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.reason {
+            Refusal::Unknown => Error::UnknownComment(self.id).fmt(f),
+            Refusal::ForeignDelete => Error::ForeignDelete(self.id).fmt(f),
+        }
+    }
+}
+
+/// Render refused comments as a semicolon-separated list of their reasons.
+fn join_refusals(refused: &[RefusedComment]) -> String {
+    refused
+        .iter()
+        .map(RefusedComment::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Render session ids as a comma-separated list for the ambiguity message.
