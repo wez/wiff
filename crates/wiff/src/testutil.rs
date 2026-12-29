@@ -3,6 +3,12 @@
 use std::path::Path;
 use std::process::Command;
 
+use wiff_core::record::{Author, AuthorKind, CommentTarget, SourceKind};
+use wiff_core::{
+    CapturedDiff, DraftComment, LockWait, ProjectIdentity, SessionLog, create_session, set_resolved,
+};
+use wiff_diff::{LineNo, SectionMatchers, Side};
+
 /// Run `git` in `repo` for its effect under a laundered environment, panicking
 /// if git cannot be spawned or exits nonzero. See [`git_out`] for the isolation
 /// this provides.
@@ -41,4 +47,70 @@ pub(crate) fn git_out(repo: &Path, args: &[&str]) -> String {
         .expect("git stdout is utf-8")
         .trim()
         .to_string()
+}
+
+/// Creates a review session under `base` and returns its log, seeded with
+/// resolved and open comments from a human and an agent.
+pub(crate) fn review_session(base: &Path) -> SessionLog {
+    const DIFF: &str = "\
+diff --git a/f.txt b/f.txt
+--- a/f.txt
++++ b/f.txt
+@@ -1,3 +1,3 @@
+ one
+-two
++TWO
+ three
+";
+    let captured = CapturedDiff {
+        text: DIFF.to_string(),
+        source: SourceKind::Stdin,
+        base_revision: None,
+        base_tip_relative: false,
+        head_revision: None,
+    };
+    let identity = ProjectIdentity {
+        canonical: "demo".to_string(),
+        repo_root: None,
+        scm: None,
+    };
+    let mut log = create_session(base, &identity, Path::new("/work"), &captured, None)
+        .expect("create session");
+    let wez = Author {
+        name: "wez".to_string(),
+        kind: AuthorKind::Human,
+    };
+    let assistant = Author {
+        name: "assistant".to_string(),
+        kind: AuthorKind::Agent,
+    };
+    let mut add = |author: &Author, target: CommentTarget, body: &str| {
+        DraftComment {
+            author: author.clone(),
+            target,
+            body: body.to_string(),
+            disposition: None,
+        }
+        .append(&mut log, LockWait::Block, &SectionMatchers::builtins())
+        .expect("append comment")
+        .id
+    };
+    let line = add(
+        &wez,
+        CommentTarget::Lines {
+            file: "f.txt".to_string(),
+            side: Side::After,
+            start_line: LineNo::new(2).expect("line 2"),
+            end_line: LineNo::new(2).expect("line 2"),
+        },
+        "why uppercase?",
+    );
+    add(
+        &assistant,
+        CommentTarget::Comment { id: line },
+        "it is a constant now",
+    );
+    add(&wez, CommentTarget::Review, "looks fine otherwise");
+    set_resolved(&mut log, line, true, wez, LockWait::Block).expect("resolve #1");
+    log
 }

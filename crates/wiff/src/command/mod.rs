@@ -5,6 +5,7 @@
 mod comment;
 mod description;
 pub(crate) mod explore;
+mod filter;
 mod forge;
 mod new;
 mod refresh;

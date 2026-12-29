@@ -14,7 +14,7 @@ use clap::ValueEnum;
 use wiff_core::record::FileSummary;
 use wiff_core::review::{CommentState, ReviewState, threads};
 
-pub use self::select::CommentFilter;
+pub use self::select::{CommentFilter, StatusFilter};
 
 /// A thread reduced to the root and replies that should be displayed.
 pub(super) struct VisibleThread<'a> {

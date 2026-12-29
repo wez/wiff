@@ -13,8 +13,9 @@ use wiff_core::{
 };
 use wiff_diff::{LineNo, SectionMatchers, Side};
 
+use super::filter::FilterArgs;
 use super::{read_piped_stdin, resolve_author, resolve_session};
-use crate::render::{CommentFilter, render_list};
+use crate::render::render_list;
 
 /// Arguments for `wiff comment`.
 #[derive(Debug, Args)]
@@ -210,15 +211,22 @@ struct CommentListArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    #[command(flatten)]
+    filter: FilterArgs,
 }
 
 impl CommentListArgs {
     /// Print the session's live comments, number first.
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let state = ReviewState::load(&path)?;
-        print!("{}", render_list(&state, &CommentFilter::default())?);
+        print!("{}", self.output(&path)?);
         Ok(())
+    }
+
+    /// Returns the listing of the session log at `path`.
+    fn output(&self, path: &Path) -> anyhow::Result<String> {
+        let state = ReviewState::load(path)?;
+        render_list(&state, &self.filter.filter())
     }
 }
 
@@ -445,7 +453,32 @@ mod tests {
     use wiff_core::record::{Author, AuthorKind, CommentTarget, Disposition, SourceKind};
     use wiff_core::{CapturedDiff, DraftComment, LockWait, ProjectIdentity, create_session};
 
-    use super::{VerdictArg, resolve_comment_ref, verdict_outcome};
+    use super::{CommentListArgs, VerdictArg, resolve_comment_ref, verdict_outcome};
+    use crate::testutil::review_session;
+
+    /// A test-only `clap::Parser` that flattens in `CommentListArgs`.
+    #[derive(clap::Parser)]
+    struct ListCli {
+        #[command(flatten)]
+        args: CommentListArgs,
+    }
+
+    #[test]
+    fn list_selects_open_comments() {
+        let base = tempfile::tempdir().unwrap();
+        let log = review_session(base.path());
+        let cli = <ListCli as clap::Parser>::try_parse_from(["list", "--status", "open"]).unwrap();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            cli.args.output(log.path()).unwrap(),
+            "#1  resolved  f.txt line 2 (after)  wez (human)\n",
+            "  why uppercase?\n",
+            "  #2  open  reply  assistant (agent)\n",
+            "    it is a constant now\n",
+            "#3  open  review  wez (human)\n",
+            "  looks fine otherwise\n",
+        );
+    }
 
     const DIFF: &str = "\
 diff --git a/f.txt b/f.txt
