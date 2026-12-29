@@ -8,19 +8,25 @@
 mod json;
 mod list;
 mod markdown;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the renderers and their command-line flags do not use the filter yet"
+    )
+)]
+mod select;
 
 use clap::ValueEnum;
 use wiff_core::record::FileSummary;
 use wiff_core::review::{CommentState, ReviewState, threads};
 
-/// A thread reduced to what the read renderers show: its root and the replies
-/// still live. A thread appears while its root is live or, once the root is
-/// withdrawn, while any reply under it is still live; the withdrawn root then
-/// shows as a tombstone so its replies stay reachable and no reply refers to a
-/// root absent from the output. A thread all of whose comments are withdrawn
-/// drops out entirely.
+/// A thread reduced to the root and replies that should be displayed.
 pub(super) struct VisibleThread<'a> {
+    /// The root comment that the thread's replies are attached to. It can be
+    /// withdrawn: a withdrawn root still heads a thread whose replies are shown.
     pub root: &'a CommentState,
+    /// The replies to the root comment, ordered oldest first.
     pub replies: Vec<&'a CommentState>,
 }
 
@@ -47,7 +53,9 @@ pub fn render_list(state: &ReviewState) -> String {
     list::render(state)
 }
 
-/// The visible threads of `state`, in the order their roots were created.
+/// Returns the threads of `state` that a full render shows, in the order their
+/// roots were created, each with its live replies. A thread is shown while its
+/// root or any reply under it is live.
 fn visible_threads(state: &ReviewState) -> Vec<VisibleThread<'_>> {
     threads(&state.comments)
         .into_iter()
@@ -96,7 +104,7 @@ mod fixture {
     use wiff_core::{BaseRuleset, ScmType, SessionId, SidebandHash};
     use wiff_diff::{FileStatus, LineNo, Side};
 
-    fn ulid(text: &str) -> Ulid {
+    pub(super) fn ulid(text: &str) -> Ulid {
         Ulid::from_string(text).unwrap()
     }
 
@@ -104,14 +112,14 @@ mod fixture {
         text.parse().unwrap()
     }
 
-    fn author(name: &str, kind: AuthorKind) -> Author {
+    pub(super) fn author(name: &str, kind: AuthorKind) -> Author {
         Author {
             name: name.to_string(),
             kind,
         }
     }
 
-    fn comment(
+    pub(super) fn comment(
         id: &str,
         author: Author,
         target: CommentTarget,
@@ -159,7 +167,7 @@ mod fixture {
         comments
     }
 
-    fn lines(file: &str, start: u32, end: u32) -> CommentTarget {
+    pub(super) fn lines(file: &str, start: u32, end: u32) -> CommentTarget {
         CommentTarget::Lines {
             file: file.to_string(),
             side: Side::After,
