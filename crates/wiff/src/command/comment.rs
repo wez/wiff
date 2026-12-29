@@ -14,7 +14,7 @@ use wiff_core::{
 use wiff_diff::{LineNo, SectionMatchers, Side};
 
 use super::{read_piped_stdin, resolve_author, resolve_session};
-use crate::render::render_list;
+use crate::render::{CommentFilter, render_list};
 
 /// Arguments for `wiff comment`.
 #[derive(Debug, Args)]
@@ -217,7 +217,7 @@ impl CommentListArgs {
     fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
         let state = ReviewState::load(&path)?;
-        print!("{}", render_list(&state));
+        print!("{}", render_list(&state, &CommentFilter::default())?);
         Ok(())
     }
 }

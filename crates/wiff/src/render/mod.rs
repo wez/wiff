@@ -49,10 +49,11 @@ pub fn render(
     }
 }
 
-/// Render `state`'s comments as a compact, number-first list for `wiff comment
-/// list`.
-pub fn render_list(state: &ReviewState) -> String {
-    list::render(state)
+/// Render the comments of `state` that `filter` selects as a compact,
+/// number-first list. Fails when `filter` names a comment `state` does not
+/// have.
+pub fn render_list(state: &ReviewState, filter: &CommentFilter) -> anyhow::Result<String> {
+    list::render(state, filter)
 }
 
 /// Returns the threads of `state` that a full render shows, in the order their

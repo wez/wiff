@@ -8,16 +8,15 @@
 use wiff_core::record::CommentTarget;
 use wiff_core::review::{CommentState, ReviewState};
 
-use super::visible_threads;
+use super::CommentFilter;
 
-/// Render `state`'s comments as a compact, number-first list. A thread renders
-/// as its root followed by its replies, each reply indented a level. A withdrawn
-/// reply drops out; a withdrawn root shows as a tombstone while it still has a
-/// live reply, and disappears once its whole thread is withdrawn.
-pub(super) fn render(state: &ReviewState) -> String {
-    let threads = visible_threads(state);
+/// Renders the comments `filter` selects from `state`, one line per comment
+/// led by its review-scoped number. Fails when `filter` names a comment
+/// `state` does not have.
+pub(super) fn render(state: &ReviewState, filter: &CommentFilter) -> anyhow::Result<String> {
+    let threads = filter.select(state)?;
     if threads.is_empty() {
-        return "No comments.\n".to_string();
+        return Ok("No comments.\n".to_string());
     }
     let mut out = String::new();
     for thread in threads {
@@ -26,7 +25,7 @@ pub(super) fn render(state: &ReviewState) -> String {
             entry(&mut out, reply, 1);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Append one comment as a number-first entry indented `depth` levels, its body
@@ -95,19 +94,49 @@ fn location(target: &CommentTarget) -> String {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::render::fixture::state;
+    use crate::render::CommentFilter;
+    use crate::render::fixture::{reply_under_resolved_root, state};
+    use crate::render::select::StatusFilter;
 
     #[test]
     fn lists_comments_number_first_threading_replies_and_tombstoning_withdrawn_roots() {
         #[rustfmt::skip]
         wince::snapshot_str!(
-            render(&state()),
+            render(&state(), &CommentFilter::default()).unwrap(),
             "#1  open  main.rs line 2 (after)  wez (human)\n",
             "  why 3?\n",
             "  #6  open  reply  opus (agent)\n",
             "    3 is the loop bound\n",
             "#2  resolved  main.rs (whole file)  assistant (agent)\n",
             "  needs tests\n",
+            "#3  open,approve  review  wez (human)\n",
+            "  overall solid\n",
+            "#4  open,shifted,request_changes  other.rs lines 5-6 (after)  dev (human)  changed by opus (agent)\n",
+            "  moved code\n",
+            "#5  withdrawn  main.rs line 9 (after)  wez (human)\n",
+            "  never mind\n",
+            "  #7  open  reply  dev (human)\n",
+            "    still relevant though\n",
+        );
+    }
+
+    #[test]
+    fn lists_an_open_reply_under_its_resolved_root() {
+        let filter = CommentFilter {
+            status: StatusFilter::Open,
+            ..CommentFilter::default()
+        };
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            render(&reply_under_resolved_root(), &filter).unwrap(),
+            "#1  open  main.rs line 2 (after)  wez (human)\n",
+            "  why 3?\n",
+            "  #6  open  reply  opus (agent)\n",
+            "    3 is the loop bound\n",
+            "#2  resolved  main.rs (whole file)  assistant (agent)\n",
+            "  needs tests\n",
+            "  #8  open  reply  opus (agent)\n",
+            "    added them\n",
             "#3  open,approve  review  wez (human)\n",
             "  overall solid\n",
             "#4  open,shifted,request_changes  other.rs lines 5-6 (after)  dev (human)  changed by opus (agent)\n",
