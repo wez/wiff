@@ -232,6 +232,7 @@ fn adding_comments_captures_anchors_and_folds_to_current_state() {
                 number: Some(wiff_core::record::CommentNumber(1)),
                 created_seq: Seq(2),
                 updated_seq: Seq(2),
+                changed_seq: Seq(2),
             },
             CommentState {
                 id: whole.id,
@@ -264,6 +265,7 @@ fn adding_comments_captures_anchors_and_folds_to_current_state() {
                 number: Some(wiff_core::record::CommentNumber(2)),
                 created_seq: Seq(3),
                 updated_seq: Seq(3),
+                changed_seq: Seq(3),
             },
             CommentState {
                 id: overall.id,
@@ -288,6 +290,7 @@ fn adding_comments_captures_anchors_and_folds_to_current_state() {
                 number: Some(wiff_core::record::CommentNumber(3)),
                 created_seq: Seq(4),
                 updated_seq: Seq(4),
+                changed_seq: Seq(4),
             },
         ]
     );
@@ -366,6 +369,7 @@ fn a_line_beyond_the_captured_window_is_recorded_without_an_anchor() {
             number: Some(wiff_core::record::CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(2),
+            changed_seq: Seq(2),
         }]
     );
 }
@@ -434,6 +438,7 @@ fn resolving_and_withdrawing_comments_folds_to_current_state() {
                 number: Some(wiff_core::record::CommentNumber(1)),
                 created_seq: Seq(2),
                 updated_seq: Seq(5),
+                changed_seq: Seq(5),
             },
             CommentState {
                 id: gone.id,
@@ -458,6 +463,7 @@ fn resolving_and_withdrawing_comments_folds_to_current_state() {
                 number: Some(wiff_core::record::CommentNumber(2)),
                 created_seq: Seq(3),
                 updated_seq: Seq(6),
+                changed_seq: Seq(6),
             },
         ]
     );

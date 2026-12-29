@@ -346,6 +346,7 @@ impl Review {
             number: None,
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         };
         Some((comment, effective.pending))
     }
@@ -694,6 +695,7 @@ mod tests {
             number: None,
             created_seq: Seq(updated_seq),
             updated_seq: Seq(updated_seq),
+            changed_seq: Seq(updated_seq),
         }
     }
 

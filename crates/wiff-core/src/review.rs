@@ -43,6 +43,8 @@ pub struct ReviewState {
     /// whose verdict has never been pushed is absent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pushed_verdicts: Vec<ActorVerdict>,
+    /// The sequence number of the last record in the log, whatever its type.
+    pub last_seq: Seq,
 }
 
 /// The body fingerprint and resolution a comment last synced with the forge.
@@ -256,6 +258,11 @@ pub struct CommentState {
     /// reanchor included. This always advances and orders changes; it drives
     /// change detection after a refresh.
     pub updated_seq: Seq,
+    /// The sequence number of the creating record or of the most recent edit,
+    /// resolve, reopen, withdrawal, or verdict change. Unlike
+    /// [`Self::updated_seq`], it holds steady across a reanchor or a forge
+    /// link: it advances only for a change to the comment's body or state.
+    pub changed_seq: Seq,
 }
 
 impl CommentState {
@@ -297,6 +304,7 @@ impl CommentState {
             number: None,
             created_seq: seq,
             updated_seq: seq,
+            changed_seq: seq,
         }
     }
 
@@ -383,8 +391,10 @@ pub fn fold(records: &[Record]) -> Result<ReviewState> {
     let mut order: Vec<Ulid> = Vec::new();
     let mut comments: HashMap<Ulid, CommentState> = HashMap::new();
     let mut pushed_verdicts: Vec<ActorVerdict> = Vec::new();
+    let mut last_seq = Seq(0);
 
     for record in records {
+        last_seq = record.seq;
         let seq = record.seq;
         let at = record.at;
         match &record.body {
@@ -459,6 +469,7 @@ pub fn fold(records: &[Record]) -> Result<ReviewState> {
         comments,
         verdicts,
         pushed_verdicts,
+        last_seq,
     })
 }
 
@@ -613,6 +624,7 @@ fn fold_comment_event(
             let comment = require_comment(comments, event.id, seq)?;
             comment.body = body.clone();
             comment.updated_by = event.author.clone();
+            comment.changed_seq = seq;
             comment.touch(event, event.authored_at.unwrap_or(at), seq);
             // An imported edit mirrors the forge's body; advance the synced
             // marker so a later reconcile does not re-import it. A local edit
@@ -628,6 +640,7 @@ fn fold_comment_event(
             comment.resolved_by = Some(event.author.clone());
             comment.resolved_at = Some(when);
             comment.updated_by = event.author.clone();
+            comment.changed_seq = seq;
             comment.touch(event, when, seq);
             // As with an edit, an imported resolve advances the synced marker;
             // a local one leaves it for push to send.
@@ -663,6 +676,7 @@ fn fold_comment_event(
             comment.deleted_by = Some(event.author.clone());
             comment.deleted_at = Some(when);
             comment.updated_by = event.author.clone();
+            comment.changed_seq = seq;
             comment.touch(event, when, seq);
         }
         CommentEventKind::SetDisposition { disposition } => {
@@ -678,6 +692,7 @@ fn fold_comment_event(
             }
             comment.disposition = *disposition;
             comment.updated_by = event.author.clone();
+            comment.changed_seq = seq;
             comment.touch(event, event.authored_at.unwrap_or(at), seq);
         }
         CommentEventKind::Reanchor(reanchor) => {

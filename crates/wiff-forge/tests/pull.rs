@@ -294,7 +294,8 @@ fn a_fresh_pull_imports_every_comment_placement() {
     },
     "number": 1,
     "created_seq": 1,
-    "updated_seq": 1
+    "updated_seq": 1,
+    "changed_seq": 1
   },
   {
     "id": "00000000000000000000000002",
@@ -333,7 +334,8 @@ fn a_fresh_pull_imports_every_comment_placement() {
     },
     "number": 2,
     "created_seq": 2,
-    "updated_seq": 2
+    "updated_seq": 2,
+    "changed_seq": 2
   },
   {
     "id": "00000000000000000000000003",
@@ -373,7 +375,8 @@ fn a_fresh_pull_imports_every_comment_placement() {
     },
     "number": 3,
     "created_seq": 3,
-    "updated_seq": 3
+    "updated_seq": 3,
+    "changed_seq": 3
   },
   {
     "id": "00000000000000000000000004",
@@ -436,7 +439,8 @@ fn a_fresh_pull_imports_every_comment_placement() {
     },
     "number": 4,
     "created_seq": 4,
-    "updated_seq": 5
+    "updated_seq": 5,
+    "changed_seq": 5
   },
   {
     "id": "00000000000000000000000005",
@@ -476,7 +480,8 @@ fn a_fresh_pull_imports_every_comment_placement() {
     },
     "number": 5,
     "created_seq": 6,
-    "updated_seq": 6
+    "updated_seq": 6,
+    "changed_seq": 6
   }
 ]"#,
     );
@@ -652,7 +657,8 @@ fn a_concurrent_forge_edit_wins_over_an_unpushed_local_edit() {
     },
     "number": 1,
     "created_seq": 1,
-    "updated_seq": 3
+    "updated_seq": 3,
+    "changed_seq": 3
   }
 ]"#,
     );
@@ -751,7 +757,8 @@ fn a_later_pull_edits_resolves_and_withdraws() {
     },
     "number": 1,
     "created_seq": 1,
-    "updated_seq": 1
+    "updated_seq": 1,
+    "changed_seq": 1
   },
   {
     "id": "00000000000000000000000002",
@@ -794,7 +801,8 @@ fn a_later_pull_edits_resolves_and_withdraws() {
     },
     "number": 2,
     "created_seq": 2,
-    "updated_seq": 8
+    "updated_seq": 8,
+    "changed_seq": 8
   },
   {
     "id": "00000000000000000000000003",
@@ -834,7 +842,8 @@ fn a_later_pull_edits_resolves_and_withdraws() {
     },
     "number": 3,
     "created_seq": 3,
-    "updated_seq": 3
+    "updated_seq": 3,
+    "changed_seq": 3
   },
   {
     "id": "00000000000000000000000004",
@@ -897,7 +906,8 @@ fn a_later_pull_edits_resolves_and_withdraws() {
     },
     "number": 4,
     "created_seq": 4,
-    "updated_seq": 5
+    "updated_seq": 5,
+    "changed_seq": 5
   },
   {
     "id": "00000000000000000000000005",
@@ -941,7 +951,8 @@ fn a_later_pull_edits_resolves_and_withdraws() {
     },
     "number": 5,
     "created_seq": 6,
-    "updated_seq": 9
+    "updated_seq": 9,
+    "changed_seq": 9
   }
 ]"#,
     );
@@ -1041,7 +1052,8 @@ fn a_duplicate_origin_is_reconciled_once() {
     },
     "number": 1,
     "created_seq": 1,
-    "updated_seq": 1
+    "updated_seq": 1,
+    "changed_seq": 1
   }
 ]"#,
     );
@@ -1106,7 +1118,8 @@ fn a_reply_listed_before_its_parent_still_threads() {
     },
     "number": 1,
     "created_seq": 1,
-    "updated_seq": 1
+    "updated_seq": 1,
+    "changed_seq": 1
   },
   {
     "id": "00000000000000000000000002",
@@ -1146,7 +1159,8 @@ fn a_reply_listed_before_its_parent_still_threads() {
     },
     "number": 2,
     "created_seq": 2,
-    "updated_seq": 2
+    "updated_seq": 2,
+    "changed_seq": 2
   }
 ]"#,
     );
@@ -1187,6 +1201,7 @@ fn a_fresh_pull_imports_each_review_verdict() {
         "name": "alice"
       },
       "body": "looks good",
+      "changed_seq": 1,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 1,
@@ -1227,6 +1242,7 @@ fn a_fresh_pull_imports_each_review_verdict() {
         "name": "bob"
       },
       "body": "please fix",
+      "changed_seq": 2,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 2,
@@ -1267,6 +1283,7 @@ fn a_fresh_pull_imports_each_review_verdict() {
         "name": "carol"
       },
       "body": "just a note",
+      "changed_seq": 3,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 3,
@@ -1343,6 +1360,7 @@ fn a_dismissed_review_imports_without_a_verdict() {
         "name": "alice"
       },
       "body": "changes requested then dismissed",
+      "changed_seq": 1,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 1,
@@ -1421,6 +1439,7 @@ fn a_later_pull_tracks_a_review_edit_and_dismissal() {
         "name": "alice"
       },
       "body": "please fix (edited)",
+      "changed_seq": 3,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 1,
@@ -1531,6 +1550,7 @@ fn a_review_listed_twice_is_reconciled_once() {
         "name": "alice"
       },
       "body": "ok",
+      "changed_seq": 1,
       "confidence": null,
       "created_at": "2024-03-01T12:00:00Z",
       "created_seq": 1,

@@ -211,6 +211,7 @@ fn folds_versions_and_comment_chains() {
                 number: Some(wiff_core::record::CommentNumber(1)),
                 created_seq: Seq(2),
                 updated_seq: Seq(6),
+                changed_seq: Seq(6),
             },
             CommentState {
                 id: comment_b(),
@@ -237,6 +238,7 @@ fn folds_versions_and_comment_chains() {
                 number: Some(wiff_core::record::CommentNumber(2)),
                 created_seq: Seq(3),
                 updated_seq: Seq(8),
+                changed_seq: Seq(8),
             },
             CommentState {
                 id: comment_c(),
@@ -261,10 +263,12 @@ fn folds_versions_and_comment_chains() {
                 number: Some(wiff_core::record::CommentNumber(3)),
                 created_seq: Seq(9),
                 updated_seq: Seq(9),
+                changed_seq: Seq(9),
             },
         ],
         verdicts: Vec::new(),
         pushed_verdicts: Vec::new(),
+        last_seq: Seq(9),
     };
     wince::assert_eq!(state, expected);
     wince::assert_eq!(state.latest_version(), Some(&version(1, "src/lib.rs")));
@@ -398,6 +402,183 @@ fn review_comment_ref(id: &str) -> ExternalRef {
     }
 }
 
+/// The sequence numbers of a log's first comment and fold.
+#[derive(Debug, PartialEq)]
+struct Seqs {
+    /// [`CommentState::updated_seq`] of the log's first comment.
+    updated: u64,
+    /// [`CommentState::changed_seq`] of the log's first comment.
+    changed: u64,
+    /// [`ReviewState::last_seq`] of the fold.
+    last: u64,
+}
+
+fn seqs(records: &[Record]) -> Seqs {
+    let state = fold(records).unwrap();
+    let comment = &state.comments[0];
+    Seqs {
+        updated: comment.updated_seq.get(),
+        changed: comment.changed_seq.get(),
+        last: state.last_seq.get(),
+    }
+}
+
+fn log_with_comment_a() -> Vec<Record> {
+    vec![
+        rec(0, RecordBody::Session(header())),
+        rec(1, RecordBody::DiffVersion(version(0, "src/main.rs"))),
+        rec(
+            2,
+            create_event(comment_a(), human("wez"), lines_target(), 0, None, "why?"),
+        ),
+    ]
+}
+
+#[test]
+fn substantive_changes_advance_changed_seq() {
+    let mut log = log_with_comment_a();
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 2,
+            changed: 2,
+            last: 2
+        }
+    );
+
+    log.push(rec(
+        3,
+        edit_event(comment_a(), human("wez"), "why 3?".to_string()),
+    ));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 3,
+            changed: 3,
+            last: 3
+        }
+    );
+
+    log.push(rec(4, resolve_event(comment_a(), human("dev"), true)));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 4,
+            changed: 4,
+            last: 4
+        }
+    );
+
+    log.push(rec(5, resolve_event(comment_a(), human("dev"), false)));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 5,
+            changed: 5,
+            last: 5
+        }
+    );
+
+    log.push(rec(
+        6,
+        disposition_event(comment_a(), human("wez"), Some(Disposition::Approve)),
+    ));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 6,
+            changed: 6,
+            last: 6
+        }
+    );
+
+    log.push(rec(7, delete_event(comment_a(), human("wez"))));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 7,
+            changed: 7,
+            last: 7
+        }
+    );
+}
+
+#[test]
+fn reanchor_link_and_synced_marker_leave_changed_seq_at_the_create() {
+    let mut log = log_with_comment_a();
+
+    log.push(rec(
+        3,
+        reanchor_event(
+            comment_a(),
+            human("wez"),
+            CommentReanchor {
+                version: VersionNumber(0),
+                target: lines_target(),
+                confidence: Confidence::Exact,
+            },
+        ),
+    ));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 3,
+            changed: 2,
+            last: 3
+        }
+    );
+
+    log.push(rec(
+        4,
+        link_event(
+            comment_a(),
+            human("wez"),
+            review_comment_ref("611"),
+            comment_body_marker("why?"),
+        ),
+    ));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 4,
+            changed: 2,
+            last: 4
+        }
+    );
+
+    log.push(rec(
+        5,
+        sync_marker_event(
+            comment_a(),
+            human("wez"),
+            Some(comment_body_marker("why?")),
+            Some(false),
+        ),
+    ));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 4,
+            changed: 2,
+            last: 5
+        }
+    );
+}
+
+#[test]
+fn last_seq_is_the_final_record_whatever_its_type() {
+    let mut log = log_with_comment_a();
+    log.push(rec(3, RecordBody::DiffVersion(version(1, "src/main.rs"))));
+    wince::assert_eq!(
+        seqs(&log),
+        Seqs {
+            updated: 2,
+            changed: 2,
+            last: 3
+        }
+    );
+}
+
 #[test]
 fn a_link_binds_a_local_comment_to_its_forge_object_without_reattributing_it() {
     // A link sets origin and stamps the time forward while preserving
@@ -460,6 +641,7 @@ fn a_link_binds_a_local_comment_to_its_forge_object_without_reattributing_it() {
             number: Some(CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(3),
+            changed_seq: Seq(2),
         }]
     );
 }
@@ -589,6 +771,7 @@ fn a_marker_advance_records_a_pushed_edit_and_resolve_as_synced() {
             number: Some(CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(5),
+            changed_seq: Seq(5),
         }]
     );
 }
@@ -701,6 +884,7 @@ fn imported_events_mirror_their_forge_object_at_the_forges_own_times() {
             number: Some(CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(4),
+            changed_seq: Seq(4),
         }]
     );
 }
@@ -765,6 +949,7 @@ fn an_imported_delete_tombstones_a_comment_removed_upstream() {
             number: Some(CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(3),
+            changed_seq: Seq(3),
         }]
     );
 }
@@ -945,6 +1130,7 @@ fn a_reply_folds_with_its_parent_recorded_and_threads_under_it() {
             number: Some(wiff_core::record::CommentNumber(1)),
             created_seq: Seq(2),
             updated_seq: Seq(2),
+            changed_seq: Seq(2),
         },
         CommentState {
             id: comment_b(),
@@ -969,6 +1155,7 @@ fn a_reply_folds_with_its_parent_recorded_and_threads_under_it() {
             number: Some(wiff_core::record::CommentNumber(2)),
             created_seq: Seq(3),
             updated_seq: Seq(3),
+            changed_seq: Seq(3),
         },
     ];
     wince::assert_eq!(state.comments, expected);

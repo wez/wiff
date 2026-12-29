@@ -1054,7 +1054,7 @@ mod tests {
     use wiff_core::comment::{delete_event, resolve_event};
     use wiff_core::record::{
         Author, AuthorKind, CommentCreate, CommentEvent, CommentEventKind, CommentTarget,
-        RecordBody, RevisionId, ScmSource, SessionHeader, SourceKind, TipRule, VersionNumber,
+        RecordBody, RevisionId, ScmSource, Seq, SessionHeader, SourceKind, TipRule, VersionNumber,
     };
     use wiff_core::session::{SessionLog, SessionWatcher, read_records};
     use wiff_core::{
@@ -1101,6 +1101,7 @@ mod tests {
             comments: Vec::new(),
             verdicts: Vec::new(),
             pushed_verdicts: Vec::new(),
+            last_seq: Seq(0),
         }
     }
 

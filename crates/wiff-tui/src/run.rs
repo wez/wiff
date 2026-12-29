@@ -1148,6 +1148,7 @@ mod tests {
             number: Some(wiff_core::record::CommentNumber(1)),
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         };
         let view = DiffView::new(theme()).expect("view");
         let author = Author {
@@ -1231,6 +1232,7 @@ mod tests {
             number: Some(wiff_core::record::CommentNumber(1)),
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         };
         let view = DiffView::new(theme()).expect("view");
         let author = Author {

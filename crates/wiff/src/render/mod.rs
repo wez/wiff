@@ -141,6 +141,7 @@ mod fixture {
             number: None,
             created_seq: Seq(seq),
             updated_seq: Seq(seq),
+            changed_seq: Seq(seq),
         }
     }
 
@@ -198,6 +199,7 @@ mod fixture {
         whole.resolved_at = Some(OffsetDateTime::UNIX_EPOCH);
         whole.updated_by = author("wez", AuthorKind::Human);
         whole.updated_seq = Seq(9);
+        whole.changed_seq = Seq(9);
         let mut review = comment(
             "00000000000000000000000003",
             author("wez", AuthorKind::Human),
@@ -229,6 +231,7 @@ mod fixture {
         // `updated_by` as the author.
         shifted.updated_by = author("opus", AuthorKind::Agent);
         shifted.updated_seq = Seq(6);
+        shifted.changed_seq = Seq(6);
         let mut gone = comment(
             "00000000000000000000000005",
             author("wez", AuthorKind::Human),
@@ -240,6 +243,7 @@ mod fixture {
         gone.deleted_by = Some(author("wez", AuthorKind::Human));
         gone.deleted_at = Some(OffsetDateTime::UNIX_EPOCH);
         gone.updated_seq = Seq(8);
+        gone.changed_seq = Seq(8);
         // A live reply under the withdrawn root keeps the thread visible: the
         // root renders as a tombstone so the reply stays reachable.
         let reply_to_gone = comment(
@@ -310,6 +314,7 @@ mod fixture {
                 },
             ],
             pushed_verdicts: Vec::new(),
+            last_seq: Seq(11),
         }
     }
 
@@ -357,6 +362,7 @@ mod fixture {
         }
         // Number it in append order like the fold does.
         state.comments = number_in_order(state.comments);
+        state.last_seq = Seq(13);
         state
     }
 }

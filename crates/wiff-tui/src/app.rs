@@ -4477,6 +4477,7 @@ mod tests {
             number: Some(CommentNumber(id as u32)),
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         }
     }
 
@@ -4501,6 +4502,7 @@ mod tests {
             target: CommentTarget::Comment { id: Ulid(root) },
             created_seq: Seq(seq),
             updated_seq: Seq(seq),
+            changed_seq: Seq(seq),
             ..line_comment(id, author, "src/lib.rs", 2, body, false)
         }
     }
@@ -8192,6 +8194,7 @@ mod tests {
             number: Some(CommentNumber(1)),
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         };
         let review = Review::new(
             DiffView::new(theme()).unwrap(),

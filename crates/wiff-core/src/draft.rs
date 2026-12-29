@@ -509,6 +509,7 @@ mod tests {
             number: None,
             created_seq: Seq(3),
             updated_seq: Seq(3),
+            changed_seq: Seq(3),
         }
     }
 
@@ -522,6 +523,7 @@ mod tests {
             number: None,
             created_seq: Seq(seq),
             updated_seq: Seq(seq),
+            changed_seq: Seq(seq),
             ..committed_comment(id, body, false)
         }
     }

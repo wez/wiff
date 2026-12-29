@@ -8,7 +8,7 @@ use super::{latest_files, live_comments};
 
 /// The version of the JSON shape emitted by `wiff render --format json`,
 /// incremented whenever that shape changes in a way a consumer must notice.
-const JSON_SCHEMA_VERSION: u32 = 6;
+const JSON_SCHEMA_VERSION: u32 = 7;
 
 /// Render `state` as a versioned JSON document.
 pub(super) fn render(state: &ReviewState) -> anyhow::Result<String> {
@@ -65,7 +65,7 @@ mod tests {
         let out = render(&state()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         let expected = json!({
-            "schema_version": 6,
+            "schema_version": 7,
             "session": {
                 "id": "000000000",
                 "project": "demo",
@@ -115,7 +115,8 @@ mod tests {
                     "confidence": null,
                     "number": 1,
                     "created_seq": 2,
-                    "updated_seq": 2
+                    "updated_seq": 2,
+                    "changed_seq": 2
                 },
                 {
                     "id": "00000000000000000000000006",
@@ -134,7 +135,8 @@ mod tests {
                     "confidence": null,
                     "number": 6,
                     "created_seq": 10,
-                    "updated_seq": 10
+                    "updated_seq": 10,
+                    "changed_seq": 10
                 },
                 {
                     "id": "00000000000000000000000002",
@@ -154,7 +156,8 @@ mod tests {
                     "confidence": null,
                     "number": 2,
                     "created_seq": 3,
-                    "updated_seq": 9
+                    "updated_seq": 9,
+                    "changed_seq": 9
                 },
                 {
                     "id": "00000000000000000000000003",
@@ -174,7 +177,8 @@ mod tests {
                     "confidence": null,
                     "number": 3,
                     "created_seq": 4,
-                    "updated_seq": 4
+                    "updated_seq": 4,
+                    "changed_seq": 4
                 },
                 {
                     "id": "00000000000000000000000004",
@@ -200,7 +204,8 @@ mod tests {
                     "confidence": "approximate",
                     "number": 4,
                     "created_seq": 5,
-                    "updated_seq": 6
+                    "updated_seq": 6,
+                    "changed_seq": 6
                 },
                 {
                     "id": "00000000000000000000000005",
@@ -226,7 +231,8 @@ mod tests {
                     "confidence": null,
                     "number": 5,
                     "created_seq": 7,
-                    "updated_seq": 8
+                    "updated_seq": 8,
+                    "changed_seq": 8
                 },
                 {
                     "id": "00000000000000000000000007",
@@ -245,7 +251,8 @@ mod tests {
                     "confidence": null,
                     "number": 7,
                     "created_seq": 11,
-                    "updated_seq": 11
+                    "updated_seq": 11,
+                    "changed_seq": 11
                 }
             ],
             "verdicts": [

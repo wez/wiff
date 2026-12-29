@@ -5,8 +5,8 @@ use std::path::Path;
 use wiff_core::hash::SidebandHash;
 use wiff_core::record::{
     Author, AuthorKind, Description, DescriptionRecord, DiffVersionRecord, FORMAT_VERSION,
-    FileSummary, ForgeUrl, Record, RecordBody, RevisionId, ScmSource, SessionHeader, SourceKind,
-    TipRule, VersionNumber,
+    FileSummary, ForgeUrl, Record, RecordBody, RevisionId, ScmSource, Seq, SessionHeader,
+    SourceKind, TipRule, VersionNumber,
 };
 use wiff_core::review::DescriptionState;
 use wiff_core::session::{SessionLog, read_records};
@@ -355,6 +355,7 @@ fn create_session_writes_an_initial_description_after_the_diff() {
             comments: Vec::new(),
             verdicts: Vec::new(),
             pushed_verdicts: Vec::new(),
+            last_seq: Seq(2),
         }
     );
 }

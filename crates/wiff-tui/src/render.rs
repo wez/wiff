@@ -2820,6 +2820,7 @@ mod tests {
             number: Some(wiff_core::record::CommentNumber(id as u32)),
             created_seq: Seq(0),
             updated_seq: Seq(0),
+            changed_seq: Seq(0),
         }
     }
 
