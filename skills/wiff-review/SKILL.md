@@ -63,9 +63,9 @@ wiff explore add src/lib.rs src/parser.rs
   you are driving it from the command line rather than handing it to a human.
 - `wiff explore add <PATH>...` brings files into the review, each captured at its
   current state. Re-adding a file already under review does nothing.
-- You do not have to add a file before commenting on it: `wiff comment add --file
-  F ...` on an explore review adds `F` first when it is not yet present, so
-  `--file` doubles as the way to bring a file in.
+- `wiff comment add --file F ...` on an explore review adds `F` first if it is
+  not yet present. It also re-reads the files already under review and records
+  a new version if any changed.
 
 Everything else, reading with `wiff render` and leaving or revising comments,
 works the same as on a diff review.
@@ -82,15 +82,15 @@ wiff render --format json
 wiff comment list
 ```
 
-Start a round of work with `wiff render --status open --no-snippets`: it shows
-only the comments still open, without the code snippets, which keeps the output
-short. The markdown header prints a `seq` line, such as `- seq: 42`. Note it.
-When you come back to the review, pass it as `--since-seq 42` to see only the
-comments created or changed since that read. A comment that existed at that
-read and has since been withdrawn shows, marked as withdrawn. A comment created
-and withdrawn since that read does not show. A reanchor onto a new
-diff version does not count as a change. Each render prints a new `seq` to use
-next time.
+Start a round of work with `wiff render --status open --no-snippets`. It shows
+only the open comments, without code snippets, to keep the output short. The
+markdown header prints a `seq` line, such as `- seq: 42`. Note it. When you
+come back to the review, pass it as `--since-seq 42` to see only the comments
+created or changed since that read. A comment withdrawn since that read shows,
+marked as withdrawn. A comment created and then withdrawn since that read is
+left out. A reanchor onto a new diff version does not count as a change. Each
+render prints a new `seq` to use next time. Your own comment writes can capture
+a new diff version (see below).
 
 - `wiff render` prints the review as markdown: comments grouped by file, each
   led by its number (like `#3`) and showing its author and kind, target
@@ -153,8 +153,20 @@ wiff comment add --agent --review --body "Overall the change reads well."
 wiff comment add --agent --reply-to 3 --body "Agreed, done."
 ```
 
-- `--file F --line N` comments on a single line; `--line N-M` on an inclusive
-  range. Line numbers are 1-based.
+- `--file F --line N` comments on one line. `--line N-M` comments on an
+  inclusive range. Line numbers are 1-based.
+- On a git, jj, or explore review, every command that writes a comment reads
+  the diff again. You do not need to run `wiff refresh` yourself. `comment add`
+  reads it before it records the comment. An after-side `--line` number refers
+  to the code as the review reads it now: the file on disk for a working-copy
+  or explore review, the staged index for a `--cached` review, or the commit
+  for a revision review. When the diff has changed, the command prints a
+  `captured vN` line on stderr.
+- If reading the diff fails, a `--line` comment is refused. A comment on an
+  explore `--file` that is new or unreadable is refused too. Other commands
+  print a warning. `--no-refresh` skips this step, but an explore `--file` not
+  yet in the review is still added. A `--line` number is then read against the
+  last captured version.
 - `--reply-to <comment>` replies to an existing comment, named by its number or
   ULID, forming a thread. A reply takes its position from the comment it
   answers, so it needs no file or line. A thread shows as a flat sequence in the

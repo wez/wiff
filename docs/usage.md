@@ -107,13 +107,14 @@ disk.
 A session outlives a single sitting so you and your agent can iterate on it.
 
 - **Create** a review to begin: `wiff new` (or `wiff forge pull`).
-- **Iterate** until done: reopen with `wiff resume`, and pull in new work with
-  `wiff refresh` (or `ctrl-r` in the TUI), which recaptures the diff and moves
-  your comments forward onto it. A session remembers how to find its base and
-  tip rather than a fixed pair of commits, so refresh follows an amend, rebase,
-  or added commit on its own. If the base itself has moved, refresh captures the
-  new range anyway and warns you that the starting point shifted. A forge review
-  refreshes by fetching its pull request again.
+- **Iterate** until done: reopen with `wiff resume`. Pull in new work with
+  `wiff refresh` (or `ctrl-r` in the TUI). A `wiff comment` write to a git, jj,
+  or explore session does the same. Each reads the diff again and moves your
+  comments forward onto it. A session records how to locate its base and tip,
+  such as a branch name or change id. Each refresh resolves them again, which
+  lets it follow an amend, rebase, or added commit on its own. If the base has
+  moved, refresh captures the new range anyway and warns you that the starting
+  point shifted. A forge review refreshes by fetching its pull request again.
 - **Remove** it when finished: `wiff session rm`, or choose Remove session on
   exit.
 

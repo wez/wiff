@@ -24,9 +24,11 @@ deferred past v0 so the v0 architecture leaves room for them.
 ## Non-goals for v0
 
 - Suggested code-change blocks (plain-text comments only in v0).
-- Auto-reloading a new diff capture from another process while the TUI is open
-  (a new diff version still needs a manual refresh in v0; another actor's
-  committed comment edits are picked up on their own).
+- The TUI watching the source and recapturing it on its own (it recaptures only
+  when the reviewer triggers it: `ctrl-r`, a refresh chosen from the launch
+  prompt, or adding a file in an explore review. Versions captured by other
+  processes, such as a `wiff comment` write, are also picked up automatically
+  without a reviewer trigger).
 - Forge integration (git-pkgs/forge), jj source, whitespace-ignoring diffs.
 
 ## Terminology
@@ -82,15 +84,17 @@ $XDG_DATA_HOME/wiff/                 (e.g. ~/.local/share/wiff)
 - Each record's `seq` is its 0-based line position and its stable id within the
   session. External references are `(session-ulid, seq)`.
 - A header record is written first, under the lock, at creation.
-- While the review sits idle the TUI periodically stat-checks the session file (a
-  cheap size and mtime check, no inotify) and, when another actor has appended,
-  folds the new committed comments in without disturbing the reviewer's cursor,
-  folds, or pending drafts, noting in the status line what was added, updated, or
-  removed. The reload waits while a comment edit, search prompt, or exit dialog
-  is open and resumes when the reviewer returns to the plain view. A capture of a
-  new diff version is left for a refresh the reviewer triggers by hand; on
-  reopening a session whose source has moved on since the last capture, the TUI
-  offers to refresh from the launch prompt (see Version comparison and refresh).
+- When the review is idle, the TUI periodically stat-checks the session file (a
+  cheap size and mtime check that does not rely on inotify). If another actor
+  has appended, it folds the new committed comments in without disturbing the
+  reviewer's cursor, folds, or pending drafts, noting in the status line what
+  was added, updated, or removed. The reload waits while a comment edit, search
+  prompt, or exit dialog is open and resumes when the reviewer returns to the
+  plain view. A new diff version that another actor captured is adopted the same
+  way, keeping the reviewer's place. The TUI recaptures the source only when the
+  reviewer refreshes. On reopening a session whose source has moved on since the
+  last capture, it offers to refresh from the launch prompt (see Version
+  comparison and refresh).
 
 ### Record schema
 
@@ -218,12 +222,11 @@ which side (before/after) it was authored against.
 
 ### Rebasing engine
 
-wiff owns the rebaser; it never assumes git and never shells out to `patch`.
-It depends on the `similar` crate for line diffing (the `mpatch` crate solves
-an adjacent problem and is a useful reference, but is a file-writing patch
-applicator and is not a dependency). On `wiff refresh` (and later on
-`--watch`), for each comment anchored to an older version, the primary strategy
-is offset mapping and the fallback is a patch-style fuzzy search:
+wiff implements its own rebaser: it reconstructs old and new content itself and
+diffs lines with the `similar` crate. For each comment anchored to an older
+version, it rebases using offset mapping as the primary strategy, falling back
+to a patch-style fuzzy search. This runs on every capture of a new version
+(`wiff refresh`, a `wiff comment` write, and later `--watch`):
 
 1. Reconstruct, per `(file, side)`, the line content captured in the old and
    new versions. A comment on an added line rebases against after-content; a
@@ -291,6 +294,16 @@ an explicit subcommand, so behavior is unambiguous. Subcommands (v0):
 - `wiff comment add`: append a comment. Flags for target (`--file`, `--line`,
   line range, whole-file, review-level), `--body` (or stdin), author flags, and
   an optional `--session` that defaults to the active session.
+- Every `wiff comment` write (`add`, `edit`, `resolve`, `verdict`, `rm`)
+  reads a git, jj, or explore session's diff again. When the diff has changed,
+  wiff records it as a new version, rebases the comments onto it, and reports
+  this on stderr. `add` does this before it records the comment. A line-range
+  `add` reads its line numbers against the new version, under the same lock.
+  The other writes do this after they succeed. If reading the diff fails, a
+  line-range `add` is refused. A write whose explore `--file` is new or
+  unreadable is refused too. Other writes print a warning. Stdin and forge
+  sessions are skipped. `--no-refresh` skips this step. An explore `--file` not
+  yet in the review is still added.
 - `wiff comment edit`: rewrite a comment's body from `--body` or stdin. A human
   may edit any comment; an agent may edit only its own.
 - `wiff comment list` / `wiff comment resolve` / `wiff comment verdict` /

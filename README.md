@@ -163,12 +163,14 @@ session; you are also offered to save on exit.
 A session outlives a single sitting so you and your agent can iterate on it.
 
 - **Create** a review to begin: `wiff new`.
-- **Iterate** until done: reopen with `wiff resume`, capture new changes into
-  the session with `wiff refresh` (or `ctrl-r` in the TUI), which rebases your
-  comments forward onto the new diff. Because a session stores how to find its
+- **Iterate** until done: reopen with `wiff resume`. `wiff refresh` (or
+  `ctrl-r` in the TUI) captures new changes into the session, then rebases
+  your comments onto the new diff. Every `wiff comment` write to a git, jj,
+  or explore session recaptures too. Because a session stores how to find its
   base and tip rather than a frozen pair of commits, refresh follows an amend,
-  rebase, or added commit on its own; when the base has moved out from under the
-  review it captures anyway and warns that the starting point shifted.
+  rebase, or added commit on its own. When the base has moved out from under
+  the review, refresh captures anyway and warns that the starting point
+  shifted.
 - **Remove** it when finished: `wiff session rm`, or choose Remove session on
   exit.
 
