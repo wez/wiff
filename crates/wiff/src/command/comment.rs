@@ -6,17 +6,24 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use ulid::Ulid;
 use wiff_config::Config;
-use wiff_core::record::{CommentRef, CommentTarget, Disposition};
+use wiff_core::record::{CommentRef, CommentTarget, Disposition, SourceKind};
 use wiff_core::review::{CommentState, ReviewState};
 use wiff_core::{
-    DraftComment, LockWait, SessionLog, delete_comments, edit_comment, set_disposition,
-    set_resolved_many,
+    AddedComment, DraftComment, LockWait, SessionLog, delete_comments, edit_comment,
+    explore_file_set, set_disposition, set_resolved_many,
 };
 use wiff_diff::{LineNo, SectionMatchers, Side};
 
+use super::explore::normalize_path;
 use super::filter::FilterArgs;
-use super::{read_piped_stdin, resolve_author, resolve_session};
+use super::write_refresh::{ExploreTarget, Printed, Recapture, refresh_for_write, refresh_notes};
+use super::{explore_root, read_piped_stdin, resolve_author, resolve_session};
 use crate::render::render_list;
+
+/// Hint attached when refreshing a line comment fails: `--no-refresh` would
+/// anchor the comment to the last captured version instead.
+const NO_REFRESH_HINT: &str = "could not refresh the review to read the line numbers against the current code; pass \
+     --no-refresh to anchor them against the last captured version";
 
 /// Arguments for `wiff comment`.
 #[derive(Debug, Args)]
@@ -32,9 +39,9 @@ impl CommentArgs {
             CommentCommand::Add(args) => args.run().await,
             CommentCommand::Edit(args) => args.run().await,
             CommentCommand::List(args) => args.run(),
-            CommentCommand::Resolve(args) => args.run(),
-            CommentCommand::Verdict(args) => args.run(),
-            CommentCommand::Rm(args) => args.run(),
+            CommentCommand::Resolve(args) => args.run().await,
+            CommentCommand::Verdict(args) => args.run().await,
+            CommentCommand::Rm(args) => args.run().await,
         }
     }
 }
@@ -95,41 +102,97 @@ struct CommentAddArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    /// Skip recapturing the source.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 impl CommentAddArgs {
     /// Append a comment to a session and report its id.
     async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let author = resolve_author(self.agent, self.author.clone())?;
-        let config = Config::load()?;
-        let sections = SectionMatchers::new(&config.section, &config.attachment)
-            .context("a configured section pattern is not a valid regex")?;
-        // On an explore review, commenting on a file not yet under review adds
-        // it first, so `--file` doubles as the way to bring a file in. This is a
-        // no-op on any other kind of session, and returns the file's stored
-        // spelling for the target to anchor against.
-        let file = match &self.file {
-            Some(file) => Some(super::explore::ensure_file_present(
-                &path,
-                file,
-                author.clone(),
-                &sections,
-            )?),
-            None => None,
-        };
-        let target = self.target(&path, file)?;
         let body = comment_body(self.body.clone()).await?;
-        let mut log = SessionLog::open(&path)?;
-        let added = DraftComment {
-            author,
+        self.output(&path, body).await?.emit();
+        Ok(())
+    }
+
+    /// Appends a comment with `body` to the session at `path` and returns the
+    /// output to print.
+    async fn output(&self, path: &Path, body: String) -> anyhow::Result<Printed> {
+        let author = resolve_author(self.agent, self.author.clone())?;
+        let sections = section_matchers()?;
+        let state = ReviewState::load(path)?;
+        let explore = self.explore_target(&state)?;
+        let file = match &explore {
+            Some(explore) => Some(explore.path.clone()),
+            None => self.file.clone(),
+        };
+        let target = self.target(path, file)?;
+        let is_lines = matches!(target, CommentTarget::Lines { .. });
+        let draft = DraftComment {
+            author: author.clone(),
             target,
             body,
             disposition: self.verdict.and_then(VerdictArg::into_disposition),
+        };
+        let mut log = SessionLog::open(path)?;
+        if !is_lines {
+            let err = refresh_for_write(
+                &mut log,
+                self.no_refresh,
+                explore.as_ref(),
+                author,
+                &sections,
+            )
+            .await?;
+            let added = draft.append(&mut log, LockWait::Block, &sections)?;
+            return Ok(Printed {
+                out: added_report(&added),
+                err,
+            });
         }
-        .append(&mut log, LockWait::Block, &sections)?;
-        println!("added comment {} (seq {})", added.id, added.seq);
-        Ok(())
+        let recapture = Recapture::plan(&state, self.no_refresh, explore.as_ref())
+            .await
+            .context(NO_REFRESH_HINT)?;
+        let (added, outcome) = match recapture {
+            Some(recapture) => {
+                let appended =
+                    draft.append_refreshed(&mut log, LockWait::Block, &sections, |state| {
+                        recapture.capture(state)
+                    });
+                match appended {
+                    Ok(appended) => appended,
+                    Err(wiff_core::Error::Refresh(err))
+                        if explore.is_some_and(|target| target.new) =>
+                    {
+                        return Err((*err).into());
+                    }
+                    Err(wiff_core::Error::Refresh(err)) => {
+                        return Err(anyhow::Error::from(*err).context(NO_REFRESH_HINT));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            None => (draft.append(&mut log, LockWait::Block, &sections)?, None),
+        };
+        Ok(Printed {
+            out: added_report(&added),
+            err: refresh_notes(outcome.as_ref()),
+        })
+    }
+
+    /// Returns the `--file` target, relative to the review's root, when the
+    /// review is an explore review.
+    fn explore_target(&self, state: &ReviewState) -> anyhow::Result<Option<ExploreTarget>> {
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
+        if !matches!(state.session.source, SourceKind::Explore) {
+            return Ok(None);
+        }
+        let path = normalize_path(&explore_root(&state.session), file)?;
+        let new = !explore_file_set(state).contains(&path);
+        Ok(Some(ExploreTarget { path, new }))
     }
 
     /// Resolve the comment's target from the target-selecting flags. A
@@ -185,21 +248,35 @@ struct CommentEditArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    /// Skip recapturing the source.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 impl CommentEditArgs {
     /// Rewrite a comment's body and report the outcome.
     async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
-        let author = resolve_author(self.agent, self.author.clone())?;
         let body = comment_body(self.body.clone()).await?;
-        let mut log = SessionLog::open(&path)?;
-        let comment = edit_comment(&mut log, id, body, author, LockWait::Block)?;
+        self.output(&path, body).await?.emit();
+        Ok(())
+    }
+
+    /// Rewrite the named comment's body to `body` in the session at `path`,
+    /// then recapture the session, returning the report and any refresh notes.
+    async fn output(&self, path: &Path, body: String) -> anyhow::Result<Printed> {
+        let id = resolve_comment_ref(path, &self.id)?;
+        let author = resolve_author(self.agent, self.author.clone())?;
+        let sections = section_matchers()?;
+        let mut log = SessionLog::open(path)?;
+        let comment = edit_comment(&mut log, id, body, author.clone(), LockWait::Block)?;
+        let err = refresh_for_write(&mut log, self.no_refresh, None, author, &sections).await?;
         // Echo the ULID, not the number: it shows the cross-session identity of
         // the comment the user named.
-        println!("edited comment {}", comment.id);
-        Ok(())
+        Ok(Printed {
+            out: format!("edited comment {}\n", comment.id),
+            err,
+        })
     }
 }
 
@@ -253,25 +330,40 @@ struct CommentResolveArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    /// Skip recapturing the source.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 impl CommentResolveArgs {
     /// Resolves or reopens the named comments, printing one line per comment.
-    fn run(self) -> anyhow::Result<()> {
+    async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        print!("{}", self.output(&path)?);
+        self.output(&path).await?.emit();
         Ok(())
     }
 
     /// Sets the resolved state of the named comments in the session log at
-    /// `path`, returning one line per comment changed.
-    fn output(&self, path: &Path) -> anyhow::Result<String> {
+    /// `path`, then recaptures the session. Returns one line per comment
+    /// changed, and any refresh notes.
+    async fn output(&self, path: &Path) -> anyhow::Result<Printed> {
         let ids = resolve_comment_refs(path, &self.ids)?;
         let author = resolve_author(self.agent, self.author.clone())?;
+        let sections = section_matchers()?;
         let mut log = SessionLog::open(path)?;
-        let comments = set_resolved_many(&mut log, &ids, !self.reopen, author, LockWait::Block)?;
+        let comments = set_resolved_many(
+            &mut log,
+            &ids,
+            !self.reopen,
+            author.clone(),
+            LockWait::Block,
+        )?;
+        let err = refresh_for_write(&mut log, self.no_refresh, None, author, &sections).await?;
         let verb = if self.reopen { "reopened" } else { "resolved" };
-        Ok(report(verb, &comments))
+        Ok(Printed {
+            out: report(verb, &comments),
+            err,
+        })
     }
 }
 
@@ -296,21 +388,35 @@ struct CommentVerdictArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    /// Skip recapturing the source.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 impl CommentVerdictArgs {
     /// Set or clear a comment's verdict and report the outcome.
-    fn run(self) -> anyhow::Result<()> {
+    async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        let id = resolve_comment_ref(&path, &self.id)?;
+        self.output(&path).await?.emit();
+        Ok(())
+    }
+
+    /// Set or clear the named comment's verdict in the session at `path`, then
+    /// recapture the session, returning the outcome and any refresh notes.
+    async fn output(&self, path: &Path) -> anyhow::Result<Printed> {
+        let id = resolve_comment_ref(path, &self.id)?;
         let author = resolve_author(self.agent, self.author.clone())?;
         let disposition = self.verdict.into_disposition();
-        let mut log = SessionLog::open(&path)?;
-        let comment = set_disposition(&mut log, id, disposition, author, LockWait::Block)?;
+        let sections = section_matchers()?;
+        let mut log = SessionLog::open(path)?;
+        let comment = set_disposition(&mut log, id, disposition, author.clone(), LockWait::Block)?;
+        let err = refresh_for_write(&mut log, self.no_refresh, None, author, &sections).await?;
         // Echo the ULID, not the number: it shows the cross-session identity of
         // the comment the user named.
-        println!("{}", verdict_outcome(comment.id, disposition));
-        Ok(())
+        Ok(Printed {
+            out: format!("{}\n", verdict_outcome(comment.id, disposition)),
+            err,
+        })
     }
 }
 
@@ -342,26 +448,47 @@ struct CommentRmArgs {
     /// Force the project bucket name when it cannot be derived from the cwd.
     #[arg(long)]
     project: Option<String>,
+    /// Skip recapturing the source.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 impl CommentRmArgs {
     /// Withdraws the comments named by `self.ids` and prints one line per
     /// comment withdrawn.
-    fn run(self) -> anyhow::Result<()> {
+    async fn run(self) -> anyhow::Result<()> {
         let path = resolve_session(self.session.as_deref(), self.project.as_deref())?;
-        print!("{}", self.output(&path)?);
+        self.output(&path).await?.emit();
         Ok(())
     }
 
-    /// Withdraws the named comments in the session log at `path`, returning
-    /// one line per comment withdrawn.
-    fn output(&self, path: &Path) -> anyhow::Result<String> {
+    /// Withdraws the named comments in the session log at `path`, then
+    /// recaptures the session. Returns one line per comment withdrawn, and any
+    /// refresh notes.
+    async fn output(&self, path: &Path) -> anyhow::Result<Printed> {
         let ids = resolve_comment_refs(path, &self.ids)?;
         let author = resolve_author(self.agent, self.author.clone())?;
+        let sections = section_matchers()?;
         let mut log = SessionLog::open(path)?;
-        let comments = delete_comments(&mut log, &ids, author, LockWait::Block)?;
-        Ok(report("withdrew", &comments))
+        let comments = delete_comments(&mut log, &ids, author.clone(), LockWait::Block)?;
+        let err = refresh_for_write(&mut log, self.no_refresh, None, author, &sections).await?;
+        Ok(Printed {
+            out: report("withdrew", &comments),
+            err,
+        })
     }
+}
+
+/// Returns the line reporting the comment `added` appended.
+fn added_report(added: &AddedComment) -> String {
+    format!("added comment {} (seq {})\n", added.id, added.seq)
+}
+
+/// Returns the section patterns from the user's configuration.
+fn section_matchers() -> anyhow::Result<SectionMatchers> {
+    let config = Config::load()?;
+    SectionMatchers::new(&config.section, &config.attachment)
+        .context("a configured section pattern is not a valid regex")
 }
 
 /// Returns one line per comment saying `verb` was done to it, naming both its
@@ -500,10 +627,13 @@ mod tests {
     use wiff_core::{CapturedDiff, DraftComment, LockWait, ProjectIdentity, create_session};
 
     use super::{
-        CommentListArgs, CommentResolveArgs, CommentRmArgs, VerdictArg, resolve_comment_ref,
-        verdict_outcome,
+        CommentAddArgs, CommentListArgs, CommentResolveArgs, CommentRmArgs, VerdictArg,
+        resolve_comment_ref, verdict_outcome,
     };
-    use crate::testutil::review_session;
+    use crate::command::write_refresh::Printed;
+    use crate::command::{DiffSelection, capture_scm_diff};
+    use crate::render::{CommentFilter, Format, render};
+    use crate::testutil::{git, review_session};
 
     // `CommentResolveArgs` is a `clap::Args`. It flattens into a command but
     // cannot be parsed from an argv, so this top-level `clap::Parser` wraps it.
@@ -511,6 +641,12 @@ mod tests {
     struct ResolveCli {
         #[command(flatten)]
         args: CommentResolveArgs,
+    }
+
+    #[derive(clap::Parser)]
+    struct AddCli {
+        #[command(flatten)]
+        args: CommentAddArgs,
     }
 
     // `CommentRmArgs` is a `clap::Args`. It flattens into a command but cannot
@@ -541,24 +677,26 @@ mod tests {
         wiff_core::session::read_records(path).unwrap()
     }
 
-    #[test]
-    fn resolve_reports_each_comment_it_resolves() {
+    #[tokio::test]
+    async fn resolve_reports_each_comment_it_resolves() {
         let base = tempfile::tempdir().unwrap();
         let log = review_session(base.path());
         let cli =
             <ResolveCli as clap::Parser>::try_parse_from(["resolve", "2", "#3", "--author", "wez"])
                 .unwrap();
-        let out = cli.args.output(log.path()).unwrap();
+        let printed = cli.args.output(log.path()).await.unwrap();
+        // A stdin session cannot be recaptured, so there is nothing on stderr.
+        wince::assert_eq!(printed.err, String::new());
         #[rustfmt::skip]
         wince::snapshot_str!(
-            mask_ulids(log.path(), &out),
+            mask_ulids(log.path(), &printed.out),
             "resolved comment #2 (ULID#2)\n",
             "resolved comment #3 (ULID#3)\n",
         );
     }
 
-    #[test]
-    fn rm_refuses_the_whole_batch_when_an_agent_names_anothers_comment() {
+    #[tokio::test]
+    async fn rm_refuses_the_whole_batch_when_an_agent_names_anothers_comment() {
         let base = tempfile::tempdir().unwrap();
         let log = review_session(base.path());
         let before = records(log.path());
@@ -571,7 +709,7 @@ mod tests {
             "assistant",
         ])
         .unwrap();
-        let error = cli.args.output(log.path()).unwrap_err().to_string();
+        let error = cli.args.output(log.path()).await.unwrap_err().to_string();
         wince::snapshot_str!(
             mask_ulids(log.path(), &error),
             "cannot withdraw comment ULID#3: an agent may only withdraw its own comments; nothing was changed"
@@ -579,8 +717,8 @@ mod tests {
         wince::assert_eq!(records(log.path()), before);
     }
 
-    #[test]
-    fn resolve_names_every_unknown_number_and_changes_nothing() {
+    #[tokio::test]
+    async fn resolve_names_every_unknown_number_and_changes_nothing() {
         let base = tempfile::tempdir().unwrap();
         let log = review_session(base.path());
         let before = records(log.path());
@@ -588,7 +726,7 @@ mod tests {
             "resolve", "2", "8", "#9", "--author", "wez",
         ])
         .unwrap();
-        let error = cli.args.output(log.path()).unwrap_err().to_string();
+        let error = cli.args.output(log.path()).await.unwrap_err().to_string();
         wince::snapshot_str!(
             error,
             "no comment #8 in this session; no comment #9 in this session; nothing was changed"
@@ -729,6 +867,547 @@ diff --git a/f.txt b/f.txt
                 "set comment 00000000000000000000000001 to request_changes".to_string(),
                 "cleared the verdict on comment 00000000000000000000000001".to_string(),
             ]
+        );
+    }
+
+    /// Runs `wiff comment add` with `argv` (after `add`) against the session at
+    /// `path`, taking the body from `--body`.
+    async fn add(path: &Path, argv: &[&str]) -> anyhow::Result<Printed> {
+        let cli = <AddCli as clap::Parser>::try_parse_from(
+            std::iter::once("add").chain(argv.iter().copied()),
+        )
+        .unwrap();
+        let body = cli.args.body.clone().expect("tests pass --body");
+        cli.args.output(path, body).await
+    }
+
+    /// Runs `wiff comment resolve` with `argv` (after `resolve`) against the
+    /// session at `path`.
+    async fn resolve(path: &Path, argv: &[&str]) -> anyhow::Result<Printed> {
+        let cli = <ResolveCli as clap::Parser>::try_parse_from(
+            std::iter::once("resolve").chain(argv.iter().copied()),
+        )
+        .unwrap();
+        cli.args.output(path).await
+    }
+
+    /// Returns the markdown `wiff render` prints for the session at `path`,
+    /// with the session id masked.
+    fn rendered(path: &Path) -> String {
+        let state = wiff_core::review::ReviewState::load(path).unwrap();
+        let text = render(&state, Format::Markdown, &CommentFilter::default(), false).unwrap();
+        mask_ulids(
+            path,
+            &text.replace(&state.session.id.to_string(), "SESSION"),
+        )
+    }
+
+    /// Returns the number of diff versions the session at `path` holds.
+    fn version_count(path: &Path) -> usize {
+        records(path)
+            .iter()
+            .filter(|record| matches!(record.body, wiff_core::record::RecordBody::DiffVersion(_)))
+            .count()
+    }
+
+    /// Creates a git working-copy session under `data` for a repository in
+    /// `repo`, with one comment on line 4 of `f.txt`, and returns the session's
+    /// path.
+    async fn git_session(repo: &Path, data: &Path) -> std::path::PathBuf {
+        let file = repo.join("f.txt");
+        git(repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(&file, "alpha\nbeta\ngamma\n").unwrap();
+        git(repo, &["add", "f.txt"]);
+        git(repo, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&file, "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        let identity = ProjectIdentity {
+            canonical: "demo".to_string(),
+            repo_root: Some(repo.to_path_buf()),
+            scm: Some(wiff_core::ScmType::Git),
+        };
+        let captured = capture_scm_diff(
+            Some(wiff_core::ScmType::Git),
+            repo.to_path_buf(),
+            DiffSelection::WorkingCopy,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut log = create_session(data, &identity, repo, &captured, None).unwrap();
+        DraftComment {
+            author: Author {
+                name: "wez".to_string(),
+                kind: AuthorKind::Human,
+            },
+            target: CommentTarget::Lines {
+                file: "f.txt".to_string(),
+                side: wiff_diff::Side::After,
+                start_line: wiff_diff::LineNo::new(4).unwrap(),
+                end_line: wiff_diff::LineNo::new(4).unwrap(),
+            },
+            body: "why delta?".to_string(),
+            disposition: None,
+        }
+        .append(
+            &mut log,
+            LockWait::Block,
+            &wiff_diff::SectionMatchers::builtins(),
+        )
+        .unwrap();
+        log.path().to_path_buf()
+    }
+
+    #[tokio::test]
+    async fn a_line_comment_reads_its_line_number_against_the_current_working_tree() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = git_session(repo.path(), data.path()).await;
+        std::fs::write(
+            repo.path().join("f.txt"),
+            "zero\nalpha\nbeta\ngamma\ndelta\nepsilon\n",
+        )
+        .unwrap();
+        let printed = add(
+            &path,
+            &[
+                "--file",
+                "f.txt",
+                "--line",
+                "6",
+                "--body",
+                "why epsilon?",
+                "--author",
+                "wez",
+            ],
+        )
+        .await
+        .unwrap();
+        wince::assert_eq!(
+            Printed {
+                out: mask_ulids(&path, &printed.out),
+                err: printed.err,
+            },
+            Printed {
+                out: "added comment ULID#2 (seq 5)\n".to_string(),
+                err: "captured v1; rebased 1 comment: 1 exact, 0 shifted, 0 moved, 0 outdated\n"
+                    .to_string(),
+            }
+        );
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            rendered(&path),
+            "# Review SESSION\n",
+            "\n",
+            "- project: demo\n",
+            "- source: git working copy\n",
+            "- version: v1 (1 file)\n",
+            "- seq: 5\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### f.txt\n",
+            "\n",
+            "- #1 line 5 (after) by wez (human)\n",
+            "  why delta?\n",
+            "\n",
+            "  ```\n",
+            "       2 | alpha\n",
+            "       3 | beta\n",
+            "       4 | gamma\n",
+            "  >    5 | delta\n",
+            "  ```\n",
+            "- #2 line 6 (after) by wez (human)\n",
+            "  why epsilon?\n",
+            "\n",
+            "  ```\n",
+            "       3 | beta\n",
+            "       4 | gamma\n",
+            "       5 | delta\n",
+            "  >    6 | epsilon\n",
+            "  ```\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn resolving_captures_the_working_tree_after_the_write() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = git_session(repo.path(), data.path()).await;
+        std::fs::write(repo.path().join("f.txt"), "alpha\nbeta\ngamma\nDELTA\n").unwrap();
+        let before = records(&path);
+        let error = resolve(&path, &["9", "--author", "wez"])
+            .await
+            .unwrap_err()
+            .to_string();
+        wince::assert_eq!(
+            (error, records(&path)),
+            (
+                "no comment #9 in this session; nothing was changed".to_string(),
+                before
+            )
+        );
+        let printed = resolve(&path, &["1", "--author", "wez"]).await.unwrap();
+        wince::assert_eq!(
+            Printed {
+                out: mask_ulids(&path, &printed.out),
+                err: printed.err,
+            },
+            Printed {
+                out: "resolved comment #1 (ULID#1)\n".to_string(),
+                err: "captured v1; rebased 1 comment: 0 exact, 0 shifted, 1 moved, 0 outdated\n"
+                    .to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn no_refresh_leaves_the_review_on_its_last_capture() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = git_session(repo.path(), data.path()).await;
+        std::fs::write(
+            repo.path().join("f.txt"),
+            "zero\nalpha\nbeta\ngamma\ndelta\n",
+        )
+        .unwrap();
+        let added = add(
+            &path,
+            &[
+                "--file",
+                "f.txt",
+                "--line",
+                "4",
+                "--body",
+                "x",
+                "--author",
+                "wez",
+                "--no-refresh",
+            ],
+        )
+        .await
+        .unwrap();
+        let resolved = resolve(&path, &["1", "--author", "wez", "--no-refresh"])
+            .await
+            .unwrap();
+        wince::assert_eq!(
+            (added.err, resolved.err, version_count(&path)),
+            (String::new(), String::new(), 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stdin_session_takes_a_line_comment_without_a_refresh() {
+        let base = tempfile::tempdir().unwrap();
+        let log = review_session(base.path());
+        let printed = add(
+            log.path(),
+            &[
+                "--file", "f.txt", "--line", "2", "--body", "x", "--author", "wez",
+            ],
+        )
+        .await
+        .unwrap();
+        wince::assert_eq!(
+            Printed {
+                out: mask_ulids(log.path(), &printed.out),
+                err: printed.err,
+            },
+            Printed {
+                out: "added comment ULID#4 (seq 6)\n".to_string(),
+                err: String::new(),
+            }
+        );
+        wince::assert_eq!(version_count(log.path()), 1);
+    }
+
+    #[tokio::test]
+    async fn a_moved_branch_fails_a_line_comment_but_only_warns_a_resolve() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = git_session(repo.path(), data.path()).await;
+        git(repo.path(), &["checkout", "-q", "-b", "other"]);
+        let before = records(&path);
+        let error = add(
+            &path,
+            &[
+                "--file", "f.txt", "--line", "4", "--body", "x", "--author", "wez",
+            ],
+        )
+        .await
+        .unwrap_err();
+        wince::assert_eq!(records(&path), before);
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            format!("{error:#}"),
+            "could not refresh the review to read the line numbers against the current code; pass --no-refresh to anchor them against the last captured version: This review session was created from a commit based on branch `main` but the working copy is currently checked out on a commit based on branch `other`.\n",
+            "\n",
+            "You either need to switch the working copy back to branch `main` to refresh the review, or quit this session and start (or resume) a session from the current state of the repo if that is what you wish to review.",
+        );
+        let printed = resolve(&path, &["1", "--author", "wez"]).await.unwrap();
+        wince::assert_eq!(
+            mask_ulids(&path, &printed.out),
+            "resolved comment #1 (ULID#1)\n".to_string()
+        );
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            printed.err,
+            "warning: could not refresh the review, so it still shows the last captured version: This review session was created from a commit based on branch `main` but the working copy is currently checked out on a commit based on branch `other`.\n",
+            "\n",
+            "You either need to switch the working copy back to branch `main` to refresh the review, or quit this session and start (or resume) a session from the current state of the repo if that is what you wish to review.\n",
+        );
+    }
+
+    /// Creates an explore review under `data` over `a.txt` in `root`, which
+    /// also holds `b.txt`, and returns the session's path.
+    fn explore_session(root: &Path, data: &Path) -> std::path::PathBuf {
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("b.txt"), "red\ngreen\n").unwrap();
+        let identity = ProjectIdentity {
+            canonical: "demo".to_string(),
+            repo_root: Some(root.to_path_buf()),
+            scm: None,
+        };
+        let capture = wiff_core::capture_explore(root, &["a.txt".to_string()]);
+        let log = create_session(data, &identity, root, &capture.captured, None).unwrap();
+        log.path().to_path_buf()
+    }
+
+    #[tokio::test]
+    async fn an_explore_line_comment_on_a_new_file_captures_every_change_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = explore_session(&root, data.path());
+        std::fs::write(root.join("a.txt"), "one\nTWO\n").unwrap();
+        let b = root.join("b.txt").display().to_string();
+        let printed = add(
+            &path,
+            &[
+                "--file",
+                &b,
+                "--line",
+                "2",
+                "--body",
+                "why green?",
+                "--author",
+                "wez",
+            ],
+        )
+        .await
+        .unwrap();
+        wince::assert_eq!(
+            (printed.err, version_count(&path)),
+            (
+                "captured v1; rebased 0 comments: 0 exact, 0 shifted, 0 moved, 0 outdated\n"
+                    .to_string(),
+                2
+            )
+        );
+        let state = wiff_core::review::ReviewState::load(&path).unwrap();
+        let latest = state.latest_version().unwrap().number;
+        let diff = wiff_core::SessionLog::open(&path)
+            .unwrap()
+            .read_diff(latest)
+            .unwrap();
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            diff,
+            "diff --git a/a.txt b/a.txt\n",
+            "--- a/a.txt\n",
+            "+++ b/a.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            " one\n",
+            " TWO\n",
+            "diff --git a/b.txt b/b.txt\n",
+            "--- a/b.txt\n",
+            "+++ b/b.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            " red\n",
+            " green\n",
+        );
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            rendered(&path),
+            "# Review SESSION\n",
+            "\n",
+            "- project: demo\n",
+            "- source: explore\n",
+            "- version: v1 (2 files)\n",
+            "- seq: 3\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### b.txt\n",
+            "\n",
+            "- #1 line 2 (after) by wez (human)\n",
+            "  why green?\n",
+            "\n",
+            "  ```\n",
+            "       1 | red\n",
+            "  >    2 | green\n",
+            "  ```\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explore_comment_on_an_unreadable_file_fails_and_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = explore_session(&root, data.path());
+        let before = records(&path);
+        let missing = root.join("missing.txt").display().to_string();
+        let error = add(
+            &path,
+            &["--file", &missing, "--body", "x", "--author", "wez"],
+        )
+        .await
+        .unwrap_err();
+        wince::assert_eq!(
+            (format!("{error:#}"), records(&path)),
+            (
+                "cannot include missing.txt in the review: not found or unreadable".to_string(),
+                before
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explore_comment_on_a_reviewed_file_since_deleted_fails_unless_not_refreshing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = explore_session(&root, data.path());
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        let a = root.join("a.txt").display().to_string();
+        let before = records(&path);
+        let error = add(&path, &["--file", &a, "--body", "x", "--author", "wez"])
+            .await
+            .unwrap_err();
+        wince::assert_eq!(
+            (format!("{error:#}"), records(&path)),
+            (
+                "cannot include a.txt in the review: not found or unreadable".to_string(),
+                before
+            )
+        );
+        let printed = add(
+            &path,
+            &[
+                "--file",
+                &a,
+                "--body",
+                "x",
+                "--author",
+                "wez",
+                "--no-refresh",
+            ],
+        )
+        .await
+        .unwrap();
+        wince::assert_eq!(
+            Printed {
+                out: mask_ulids(&path, &printed.out),
+                err: printed.err,
+            },
+            Printed {
+                out: "added comment ULID#1 (seq 2)\n".to_string(),
+                err: String::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_refresh_failure_suggests_no_refresh_for_a_line_comment() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = explore_session(&root, data.path());
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        let a = root.join("a.txt").display().to_string();
+        let unreadable = add(
+            &path,
+            &[
+                "--file", &a, "--line", "1", "--body", "x", "--author", "wez",
+            ],
+        )
+        .await
+        .unwrap_err();
+        let repo = tempfile::tempdir().unwrap();
+        let git_data = tempfile::tempdir().unwrap();
+        let git_path = git_session(repo.path(), git_data.path()).await;
+        let not_in_diff = add(
+            &git_path,
+            &[
+                "--file", "g.txt", "--line", "1", "--body", "x", "--author", "wez",
+            ],
+        )
+        .await
+        .unwrap_err();
+        wince::assert_eq!(
+            (format!("{unreadable:#}"), format!("{not_in_diff:#}")),
+            (
+                "could not refresh the review to read the line numbers against the current \
+                 code; pass --no-refresh to anchor them against the last captured version: \
+                 cannot include a.txt in the review: not found or unreadable"
+                    .to_string(),
+                "cannot anchor comment: g.txt is not part of diff v0".to_string()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn no_refresh_still_brings_a_new_explore_file_into_the_review() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let path = explore_session(&root, data.path());
+        let b = root.join("b.txt").display().to_string();
+        let printed = add(
+            &path,
+            &[
+                "--file",
+                &b,
+                "--line",
+                "2",
+                "--body",
+                "why green?",
+                "--author",
+                "wez",
+                "--no-refresh",
+            ],
+        )
+        .await
+        .unwrap();
+        wince::assert_eq!(
+            (printed.err, version_count(&path)),
+            (
+                "captured v1; rebased 0 comments: 0 exact, 0 shifted, 0 moved, 0 outdated\n"
+                    .to_string(),
+                2
+            )
+        );
+        #[rustfmt::skip]
+        wince::snapshot_str!(
+            rendered(&path),
+            "# Review SESSION\n",
+            "\n",
+            "- project: demo\n",
+            "- source: explore\n",
+            "- version: v1 (2 files)\n",
+            "- seq: 3\n",
+            "\n",
+            "## Comments\n",
+            "\n",
+            "### b.txt\n",
+            "\n",
+            "- #1 line 2 (after) by wez (human)\n",
+            "  why green?\n",
+            "\n",
+            "  ```\n",
+            "       1 | red\n",
+            "  >    2 | green\n",
+            "  ```\n",
         );
     }
 }

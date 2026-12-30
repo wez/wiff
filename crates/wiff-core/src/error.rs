@@ -115,6 +115,11 @@ pub enum Error {
     #[error("cannot anchor comment: {0}")]
     Anchor(String),
 
+    /// Wraps a failure to recapture the session that occurred while appending
+    /// a comment, kept distinct from a failure in the append itself.
+    #[error(transparent)]
+    Refresh(Box<Error>),
+
     /// A mutation named a comment the session has no record of.
     #[error("no comment {0} in this session")]
     UnknownComment(Ulid),

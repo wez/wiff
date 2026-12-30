@@ -52,7 +52,12 @@ impl RefreshArgs {
             refresh_session(&mut log, &captured, author, LockWait::Block, &sections)?
         };
         match outcome {
-            Some(outcome) => report(&outcome),
+            Some(outcome) => {
+                if let Some(warning) = base_shift_warning(&outcome) {
+                    eprintln!("{warning}");
+                }
+                println!("{}", tally(&outcome));
+            }
             None => {
                 let current = state.latest_version().map(|v| v.number.get()).unwrap_or(0);
                 println!("no changes since v{current}");
@@ -80,17 +85,21 @@ async fn recapture(state: &ReviewState) -> anyhow::Result<CapturedDiff> {
     }
 }
 
-/// Print the captured version and the tally of rebased comments, warning on
-/// stderr when the review's base moved out from under it.
-fn report(outcome: &RefreshOutcome) {
-    if let Some(shift) = &outcome.base_shift {
-        eprintln!(
-            "warning: the review's base moved from {} to {}; it now starts from a different commit",
-            shift.from, shift.to,
-        );
-    }
+/// Returns the warning that the review's base moved, when the refresh found it
+/// had.
+pub(super) fn base_shift_warning(outcome: &RefreshOutcome) -> Option<String> {
+    let shift = outcome.base_shift.as_ref()?;
+    Some(format!(
+        "warning: the review's base moved from {} to {}; it now starts from a different commit",
+        shift.from, shift.to,
+    ))
+}
+
+/// Returns the line naming the captured version and the tally of rebased
+/// comments.
+pub(super) fn tally(outcome: &RefreshOutcome) -> String {
     let total = outcome.exact + outcome.approximate + outcome.relocated + outcome.outdated;
-    println!(
+    format!(
         "captured v{}; rebased {total} comment{}: {} exact, {} shifted, {} moved, {} outdated",
         outcome.version,
         if total == 1 { "" } else { "s" },
@@ -98,5 +107,5 @@ fn report(outcome: &RefreshOutcome) {
         outcome.approximate,
         outcome.relocated,
         outcome.outdated,
-    );
+    )
 }

@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use wiff_config::Config;
-use wiff_core::record::{Author, SourceKind};
+use wiff_core::record::SourceKind;
 use wiff_core::review::ReviewState;
 use wiff_core::{LockWait, SessionLog, widen_explore};
 use wiff_diff::SectionMatchers;
@@ -108,42 +108,6 @@ impl AddArgs {
         }
         Ok(())
     }
-}
-
-/// Add the file `file` (as the user spelled it) to the explore session at `path`
-/// when it is not already under review, capturing the widened set at its
-/// working-copy state and rebasing existing comments. Returns the file's
-/// root-relative spelling, which a comment target must use to anchor into the
-/// capture. Does nothing for a non-explore session, returning `file` unchanged.
-/// Errors when the file cannot be read as text.
-///
-/// The widening version and the comment that follows it take the session lock in
-/// turn rather than as one hold. The comment anchors against whatever version is
-/// latest when it is appended, which is the version this widen just wrote, so a
-/// comment on a freshly added file is recorded against a version that contains
-/// it.
-pub(crate) fn ensure_file_present(
-    path: &Path,
-    file: &str,
-    author: Author,
-    sections: &SectionMatchers,
-) -> anyhow::Result<String> {
-    let state = ReviewState::load(path)?;
-    if !matches!(state.session.source, SourceKind::Explore) {
-        return Ok(file.to_string());
-    }
-    let root = explore_root(&state.session);
-    let normalized = normalize_path(&root, file)?;
-    let mut log = SessionLog::open(path)?;
-    widen_explore(
-        &mut log,
-        &root,
-        std::slice::from_ref(&normalized),
-        author,
-        LockWait::Block,
-        sections,
-    )?;
-    Ok(normalized)
 }
 
 /// Express `input` as a path relative to the review's canonical `root`, using

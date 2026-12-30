@@ -71,14 +71,11 @@ impl DraftComment {
         self.append_locked(log, &mut lock, &records, version, sections)
     }
 
-    /// Append this comment to `log`, recapturing the session's code with
-    /// `capture` first to record the comment against the newest version. A
-    /// line-range target's line numbers are read against the content `capture`
-    /// returned, not the previously latest version. Returns the added comment
-    /// and, when the capture differed from the latest version, the
-    /// [`RefreshOutcome`] for that recapture: the new version's number and a
-    /// tally of how the rebase moved the existing comments. If the append fails
-    /// after the refresh, the new version and its re-anchors remain in the log.
+    /// Recapture the session with `capture`, then append this comment against
+    /// the newest version, under one hold of the session lock. Returns the added
+    /// comment and the [`RefreshOutcome`] when a new version was recorded. A
+    /// failed recapture returns [`Error::Refresh`]. If the append fails after
+    /// the refresh, the new version and its re-anchors remain in the log.
     pub fn append_refreshed<F>(
         self,
         log: &mut SessionLog,
@@ -100,7 +97,8 @@ impl DraftComment {
             self.author.clone(),
             sections,
             capture,
-        )?;
+        )
+        .map_err(|err| Error::Refresh(Box::new(err)))?;
         // The reply check needs only which comments exist and which are
         // withdrawn. A refresh changes neither, so `records`, read before it,
         // still hold the answer.

@@ -766,3 +766,21 @@ fn appending_with_an_unchanged_capture_records_no_version() {
         vec!["header", "version", "create", "create"]
     );
 }
+
+#[test]
+fn a_failed_capture_is_reported_as_a_refresh_error_and_appends_nothing() {
+    let (_base, mut log, _id) = session_with_gamma_comment();
+    let before = read_records(log.path()).unwrap();
+    let error = agent_comment_on_line_4()
+        .append_refreshed(
+            &mut log,
+            LockWait::Block,
+            &wiff_diff::SectionMatchers::builtins(),
+            |_state| Err(wiff_core::Error::Source("boom".to_string())),
+        )
+        .unwrap_err();
+    wince::assert_eq!(
+        (format!("{error:?}"), read_records(log.path()).unwrap()),
+        (r#"Refresh(Source("boom"))"#.to_string(), before)
+    );
+}
