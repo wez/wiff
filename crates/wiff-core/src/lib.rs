@@ -44,8 +44,8 @@ pub use hash::SidebandHash;
 pub use identity::{ProjectIdentity, ScmType};
 pub use rebase::{RebaseOutcome, rebase_line_comment};
 pub use refresh::{
-    BaseShift, RefreshOutcome, explore_file_set, refresh_session, refresh_session_with,
-    widen_explore,
+    BaseShift, RefreshOutcome, capture_widened_explore, explore_file_set, refresh_session,
+    refresh_session_with, widen_explore,
 };
 pub use review::{CommentState, DescriptionState, ReviewState, fold};
 pub use session::{LockWait, ProjectLock, SessionLock, SessionLog};

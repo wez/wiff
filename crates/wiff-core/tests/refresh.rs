@@ -619,3 +619,150 @@ fn an_identical_diff_captures_nothing() {
         expected_comment(id, lines_target(3, 3), 0, None, 2)
     );
 }
+
+/// Return a kind label for each record in the log, in log order.
+fn record_kinds(log: &SessionLog) -> Vec<&'static str> {
+    read_records(log.path())
+        .unwrap()
+        .iter()
+        .map(|record| match &record.body {
+            wiff_core::record::RecordBody::Session(_) => "header",
+            wiff_core::record::RecordBody::DiffVersion(_) => "version",
+            wiff_core::record::RecordBody::CommentEvent(event) => match &event.kind {
+                wiff_core::record::CommentEventKind::Create(_) => "create",
+                wiff_core::record::CommentEventKind::Reanchor(_) => "reanchor",
+                _ => "other comment event",
+            },
+            _ => "other",
+        })
+        .collect()
+}
+
+fn agent_comment_on_line_4() -> DraftComment {
+    DraftComment {
+        author: agent(),
+        target: lines_target(4, 4),
+        body: "gamma again".to_string(),
+        disposition: None,
+    }
+}
+
+#[test]
+fn appending_with_a_refresh_anchors_against_the_newly_captured_version() {
+    let (_base, mut log, id) = session_with_gamma_comment();
+    // The draft's line numbers refer to the content `append_refreshed`
+    // captures, not to the session's existing version.
+    let v1 = "\
+diff --git a/f.txt b/f.txt
+new file mode 100644
+--- /dev/null
++++ b/f.txt
+@@ -0,0 +1,5 @@
++zero
++alpha
++beta
++gamma
++delta
+";
+    let (added, outcome) = agent_comment_on_line_4()
+        .append_refreshed(
+            &mut log,
+            LockWait::Block,
+            &wiff_diff::SectionMatchers::builtins(),
+            |_state| Ok(stdin_capture(v1)),
+        )
+        .unwrap();
+    wince::assert_eq!(
+        outcome,
+        Some(RefreshOutcome {
+            version: VersionNumber(1),
+            exact: 1,
+            approximate: 0,
+            relocated: 0,
+            outdated: 0,
+            base_shift: None,
+        })
+    );
+    wince::assert_eq!(
+        added,
+        wiff_core::AddedComment {
+            id: added.id,
+            seq: Seq(5),
+            version: VersionNumber(1),
+            anchor: Some(Anchor {
+                snippet: vec!["gamma".to_string()],
+                context_before: vec!["zero".to_string(), "alpha".to_string(), "beta".to_string()],
+                context_after: vec!["delta".to_string()],
+                landmark: Some(wiff_core::record::Landmark {
+                    definition: "gamma".to_string(),
+                    relation: wiff_core::record::LandmarkRelation::OnDefinition,
+                    offset: 0,
+                }),
+            }),
+        }
+    );
+    // The refresh's version and re-anchor come before the new comment.
+    wince::assert_eq!(
+        record_kinds(&log),
+        vec![
+            "header", "version", "create", "version", "reanchor", "create"
+        ]
+    );
+    // The re-anchor moves the existing comment onto gamma's new line and is
+    // attributed to the agent whose comment triggered the refresh.
+    let records = read_records(log.path()).unwrap();
+    let wiff_core::record::RecordBody::CommentEvent(reanchor) = &records[4].body else {
+        panic!("record 4 is not a comment event: {:?}", records[4].body);
+    };
+    wince::assert_eq!(
+        (reanchor.id, reanchor.author.clone(), reanchor.kind.clone()),
+        (
+            id,
+            agent(),
+            wiff_core::record::CommentEventKind::Reanchor(wiff_core::record::CommentReanchor {
+                version: VersionNumber(1),
+                target: lines_target(4, 4),
+                confidence: wiff_core::record::Confidence::Exact,
+            }),
+        )
+    );
+}
+
+#[test]
+fn appending_with_an_unchanged_capture_records_no_version() {
+    let (_base, mut log, _id) = session_with_gamma_comment();
+    let (added, outcome) = DraftComment {
+        target: lines_target(3, 3),
+        ..agent_comment_on_line_4()
+    }
+    .append_refreshed(
+        &mut log,
+        LockWait::Block,
+        &wiff_diff::SectionMatchers::builtins(),
+        |_state| Ok(stdin_capture(V0)),
+    )
+    .unwrap();
+    wince::assert_eq!(outcome, None);
+    wince::assert_eq!(
+        added,
+        wiff_core::AddedComment {
+            id: added.id,
+            seq: Seq(3),
+            version: VersionNumber(0),
+            anchor: Some(Anchor {
+                snippet: vec!["gamma".to_string()],
+                context_before: vec!["alpha".to_string(), "beta".to_string()],
+                context_after: vec!["delta".to_string()],
+                landmark: Some(wiff_core::record::Landmark {
+                    definition: "gamma".to_string(),
+                    relation: wiff_core::record::LandmarkRelation::OnDefinition,
+                    offset: 0,
+                }),
+            }),
+        }
+    );
+    wince::assert_eq!(
+        record_kinds(&log),
+        vec!["header", "version", "create", "create"]
+    );
+}

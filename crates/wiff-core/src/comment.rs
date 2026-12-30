@@ -21,8 +21,10 @@ use crate::record::{
     CommentTarget, DiffVersionRecord, Disposition, ExternalRef, Record, RecordBody, Seq,
     VersionNumber,
 };
-use crate::review::{CommentState, fold};
-use crate::session::{LockWait, SessionLog};
+use crate::refresh::{RefreshOutcome, refresh_locked};
+use crate::review::{CommentState, ReviewState, fold};
+use crate::session::{LockWait, SessionLock, SessionLog};
+use crate::source::CapturedDiff;
 
 /// The number of surrounding context lines captured on each side of a
 /// line-range anchor, giving the rebaser something to match against when the
@@ -66,6 +68,60 @@ impl DraftComment {
     ) -> Result<AddedComment> {
         let (mut lock, records) = log.lock_and_sync(wait)?;
         let version = latest_diff_version(&records)?.number;
+        self.append_locked(log, &mut lock, &records, version, sections)
+    }
+
+    /// Append this comment to `log`, recapturing the session's code with
+    /// `capture` first to record the comment against the newest version. A
+    /// line-range target's line numbers are read against the content `capture`
+    /// returned, not the previously latest version. Returns the added comment
+    /// and, when the capture differed from the latest version, the
+    /// [`RefreshOutcome`] for that recapture: the new version's number and a
+    /// tally of how the rebase moved the existing comments. If the append fails
+    /// after the refresh, the new version and its re-anchors remain in the log.
+    pub fn append_refreshed<F>(
+        self,
+        log: &mut SessionLog,
+        wait: LockWait,
+        sections: &SectionMatchers,
+        capture: F,
+    ) -> Result<(AddedComment, Option<RefreshOutcome>)>
+    where
+        F: FnOnce(&ReviewState) -> Result<CapturedDiff>,
+    {
+        // Hold one lock across the refresh and the append: a version another
+        // writer records in between would leave this comment anchored to a
+        // version older than the newest in the log.
+        let (mut lock, records) = log.lock_and_sync(wait)?;
+        let refreshed = refresh_locked(
+            log,
+            &mut lock,
+            &records,
+            self.author.clone(),
+            sections,
+            capture,
+        )?;
+        // The reply check needs only which comments exist and which are
+        // withdrawn. A refresh changes neither, so `records`, read before it,
+        // still hold the answer.
+        let version = match &refreshed {
+            Some(outcome) => outcome.version,
+            None => latest_diff_version(&records)?.number,
+        };
+        let added = self.append_locked(log, &mut lock, &records, version, sections)?;
+        Ok((added, refreshed))
+    }
+
+    /// Append this comment against diff `version`. The caller must hold the
+    /// session `lock` and pass the `records` synced under it.
+    fn append_locked(
+        self,
+        log: &mut SessionLog,
+        lock: &mut SessionLock,
+        records: &[Record],
+        version: VersionNumber,
+        sections: &SectionMatchers,
+    ) -> Result<AddedComment> {
         let anchor = match &self.target {
             CommentTarget::Lines { .. } => {
                 capture_target_anchor(log, version, &self.target, sections)?
@@ -77,7 +133,7 @@ impl DraftComment {
             // already withdrawn locally; fold still tolerates a reply whose
             // parent was withdrawn on another actor's copy after the reply.
             CommentTarget::Comment { id } => {
-                let parent = require_comment_in_records(&records, *id)?;
+                let parent = require_comment_in_records(records, *id)?;
                 if parent.deleted {
                     return Err(Error::WithdrawnComment(*id));
                 }
@@ -99,7 +155,7 @@ impl DraftComment {
                 disposition: self.disposition,
             }),
         };
-        let seq = log.append(&mut lock, RecordBody::CommentEvent(event))?;
+        let seq = log.append(lock, RecordBody::CommentEvent(event))?;
         Ok(AddedComment {
             id,
             seq,

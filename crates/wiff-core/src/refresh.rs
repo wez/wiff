@@ -19,10 +19,10 @@ use crate::error::{Error, Result};
 use crate::hash::SidebandHash;
 use crate::rebase::rebase_line_comment;
 use crate::record::{
-    Author, CommentReanchor, Confidence, DiffVersionRecord, RevisionId, VersionNumber,
+    Author, CommentReanchor, Confidence, DiffVersionRecord, Record, RevisionId, VersionNumber,
 };
 use crate::review::{ReviewState, fold};
-use crate::session::{LockWait, SessionLog};
+use crate::session::{LockWait, SessionLock, SessionLog};
 use crate::source::{CapturedDiff, capture_explore};
 
 /// A tally of a refresh: the version it captured and how its comments fared.
@@ -110,7 +110,25 @@ where
     F: FnOnce(&ReviewState) -> Result<CapturedDiff>,
 {
     let (mut lock, records) = log.lock_and_sync(wait)?;
-    let state = fold(&records)?;
+    refresh_locked(log, &mut lock, &records, author, sections, capture)
+}
+
+/// Capture and rebase like [`refresh_session_with`], under a `lock` that is
+/// already held by the caller. `records` must be the records synced when that
+/// lock was taken, so that the fold sees every version and comment already in
+/// the log.
+pub(crate) fn refresh_locked<F>(
+    log: &mut SessionLog,
+    lock: &mut SessionLock,
+    records: &[Record],
+    author: Author,
+    sections: &SectionMatchers,
+    capture: F,
+) -> Result<Option<RefreshOutcome>>
+where
+    F: FnOnce(&ReviewState) -> Result<CapturedDiff>,
+{
+    let state = fold(records)?;
     let captured = capture(&state)?;
     let latest = state.latest_version().ok_or(Error::NoDiffVersion)?;
     if latest.diff_hash == SidebandHash::of(captured.text.as_bytes()) {
@@ -122,7 +140,7 @@ where
 
     write_diff_version(
         log,
-        &mut lock,
+        lock,
         number,
         &captured.text,
         captured.base_revision.clone(),
@@ -164,7 +182,7 @@ where
             Confidence::Outdated => outcome.outdated += 1,
         }
         log.append(
-            &mut lock,
+            lock,
             reanchor_event(
                 comment.id,
                 author.clone(),
@@ -213,19 +231,34 @@ pub fn widen_explore(
     sections: &SectionMatchers,
 ) -> Result<Option<RefreshOutcome>> {
     refresh_session_with(log, author, wait, sections, |state| {
-        let mut paths = explore_file_set(state);
-        paths.extend(requested.iter().cloned());
-        let capture = capture_explore(root, &paths);
-        if let Some((path, reason)) = capture
-            .skipped
-            .iter()
-            .find(|(path, _)| requested.contains(path))
-        {
-            return Err(Error::UnreadablePath {
-                path: path.clone(),
-                reason: reason.describe().to_string(),
-            });
-        }
-        Ok(capture.captured)
+        capture_widened_explore(state, root, requested)
     })
+}
+
+/// Capture the files under review in `state`'s latest version plus `requested`,
+/// each read from disk under `root`, as the session's next version. A `state`
+/// read earlier may miss files another writer has since added, and this capture
+/// would drop them.
+///
+/// A requested path that cannot be read as text fails the capture. A path
+/// already under review that has since vanished drops out of the capture.
+pub fn capture_widened_explore(
+    state: &ReviewState,
+    root: &Path,
+    requested: &[String],
+) -> Result<CapturedDiff> {
+    let mut paths = explore_file_set(state);
+    paths.extend(requested.iter().cloned());
+    let capture = capture_explore(root, &paths);
+    if let Some((path, reason)) = capture
+        .skipped
+        .iter()
+        .find(|(path, _)| requested.contains(path))
+    {
+        return Err(Error::UnreadablePath {
+            path: path.clone(),
+            reason: reason.describe().to_string(),
+        });
+    }
+    Ok(capture.captured)
 }
